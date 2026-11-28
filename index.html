@@ -3013,6 +3013,27 @@ try {
       const logoutButton = document.querySelector('.btn-logout');
       if (logoutButton) { logoutButton.disabled = true; logoutButton.textContent = 'جارٍ تسجيل الخروج…'; }
 
+      // لا نغلق جلسة Firebase قبل انتظار تأكيد حفظ أي إضافات معلّقة.
+      // هذا يمنع تسجيل الخروج من قطع كتابة الفاتورة/السند التي بدأت قبل الضغط على الخروج.
+      if (!auth || !auth.currentUser || !db || !firestoreReady) {
+        if (logoutButton) { logoutButton.disabled = false; logoutButton.textContent = 'تسجيل الخروج'; }
+        alert('لم يتم تسجيل الخروج لأن اتصال الحفظ السحابي غير جاهز. ابقَ داخل النظام حتى يعود الاتصال ثم أعد المحاولة.');
+        return;
+      }
+      try {
+        const saveConfirmed = await saveData();
+        if (!saveConfirmed) {
+          if (logoutButton) { logoutButton.disabled = false; logoutButton.textContent = 'تسجيل الخروج'; }
+          alert('لم يتم تأكيد حفظ البيانات في السحابة؛ أبقينا الحساب مفتوحاً حتى لا تضيع الإضافة. افحص رسالة الحفظ الحمراء ثم أعد المحاولة.');
+          return;
+        }
+      } catch (saveError) {
+        console.error('Pending data save failed before logout:', saveError);
+        if (logoutButton) { logoutButton.disabled = false; logoutButton.textContent = 'تسجيل الخروج'; }
+        alert('تعذر تأكيد حفظ البيانات. لم نسجل خروجك حفاظاً على الإضافات.');
+        return;
+      }
+
       // أوقف التتبع والمؤقتات فوراً، ولا تجعل فشل تحديث الحضور يمنع الخروج.
       try {
         if (gpsWatchId) { navigator.geolocation.clearWatch(gpsWatchId); gpsWatchId = null; }
