@@ -1645,6 +1645,9 @@
 let auth = null;
 let firestoreReady = false;
 let firestoreSaveQueue = Promise.resolve();
+let firestoreSaveTimer = null;
+let firestoreSaveWaiters = [];
+let firestoreSyncedCompany = null;
 let firestoreLastWriteError = null;
 let firestoreLastWriteAt = null;
 let firestoreLastReadAt = null;
@@ -1659,8 +1662,8 @@ let staffPresenceTimer = null;
 let staffPresenceUnsubscribe = null;
 let staffPresenceRefreshTimer = null;
 let presencePageLifecycleBound = false;
-const STAFF_PRESENCE_STALE_MS = 90000;
-const STAFF_PRESENCE_HEARTBEAT_MS = 25000;
+const STAFF_PRESENCE_STALE_MS = 150000;
+const STAFF_PRESENCE_HEARTBEAT_MS = 60000;
 
 const FIRESTORE_ROOT_COLLECTION = 'system';
 const FIRESTORE_ROOT_DOCUMENT = 'app_data';
@@ -2236,7 +2239,7 @@ try {
     function refreshAdminPresenceView() {
       renderAdminPresenceList();
       const note = document.getElementById('adminPresenceConnectionNote');
-      if (note) note.textContent = 'يتم تحديث الحالات تلقائياً كل 25 ثانية؛ ويُعد الحساب غير نشط إذا لم تصل نبضة اتصال خلال 90 ثانية.';
+      if (note) note.textContent = 'يتم تحديث الحالات تلقائياً كل 60 ثانية؛ ويُعد الحساب غير نشط إذا لم تصل نبضة اتصال خلال 150 ثانية.';
     }
 
     function startAdminPresenceMonitoring() {
@@ -2324,6 +2327,13 @@ try {
       return JSON.parse(JSON.stringify(value));
     }
 
+    // مقارنة ثابتة لا تتأثر بترتيب خصائص الكائن الذي قد يختلف عند قراءته من Firestore.
+    function stableFirestoreStringify(value) {
+      if (value === null || typeof value !== 'object') return JSON.stringify(value);
+      if (Array.isArray(value)) return '[' + value.map(stableFirestoreStringify).join(',') + ']';
+      return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableFirestoreStringify(value[key])).join(',') + '}';
+    }
+
     function firestoreItemDocumentId(item, index) {
       const rawId = item && item.id !== undefined && item.id !== null
         ? String(item.id)
@@ -2349,7 +2359,7 @@ try {
         const payload = firestoreComparableItem(collectionName, item, index);
         next[docId] = payload;
         // لا نكتب إلا السجل الذي تغير فعلاً منذ آخر نسخة مؤكدة/مستلمة.
-        if (!previous[docId] || JSON.stringify(previous[docId]) !== JSON.stringify(payload)) {
+        if (!previous[docId] || stableFirestoreStringify(previous[docId]) !== stableFirestoreStringify(payload)) {
           operations.push({ type: 'set', ref: collectionRef.doc(docId), data: payload });
         }
       });
@@ -2386,11 +2396,15 @@ try {
       if (!db) throw new Error('Firebase Firestore is not initialized');
       if (!auth || !auth.currentUser) throw new Error('لا توجد جلسة Firebase فعالة للحفظ.');
       const rootRef = getFirestoreRootRef();
-      await rootRef.set({
-        company: firestoreSafeObject(sourceState.company || {}),
-        updatedAt: new Date().toISOString(),
-        schemaVersion: 1
-      }, { merge: true });
+      const companyPayload = firestoreSafeObject(sourceState.company || {});
+      if (!firestoreSyncedCompany || stableFirestoreStringify(firestoreSyncedCompany) !== stableFirestoreStringify(companyPayload)) {
+        await rootRef.set({
+          company: companyPayload,
+          updatedAt: new Date().toISOString(),
+          schemaVersion: 1
+        }, { merge: true });
+        firestoreSyncedCompany = companyPayload;
+      }
 
       // احفظ نسخة البيانات التي التُقطت لحظة طلب الحفظ، لا state المتغيرة لاحقاً.
       await Promise.all(FIRESTORE_ARRAYS.map(name =>
@@ -2552,6 +2566,7 @@ try {
       rootRef.onSnapshot(snapshot => {
         if (snapshot.exists && snapshot.data().company) {
           state.company = snapshot.data().company;
+          firestoreSyncedCompany = firestoreSafeObject(snapshot.data().company);
           saveLocalBackup();
           firestoreLastReadAt = new Date();
           applySystemBranding();
@@ -2643,7 +2658,10 @@ try {
         const hasCloudData = rootSnapshot.exists || collectionSnapshots.some(snapshot => !snapshot.empty);
         if (hasCloudData) {
           const cloudData = {};
-          if (rootSnapshot.exists && rootSnapshot.data().company) cloudData.company = rootSnapshot.data().company;
+          if (rootSnapshot.exists && rootSnapshot.data().company) {
+            cloudData.company = rootSnapshot.data().company;
+            firestoreSyncedCompany = firestoreSafeObject(rootSnapshot.data().company);
+          }
           FIRESTORE_ARRAYS.forEach((name, index) => {
             rememberFirestoreCollectionSnapshot(name, collectionSnapshots[index]);
             cloudData[name] = normalizeFirestoreItems(collectionSnapshots[index]);
@@ -2700,46 +2718,55 @@ try {
     }
 
     function saveData() {
-      // احفظ محلياً فوراً، ثم التقط نسخة مستقلة حتى لا تتغير أثناء انتظار الطابور.
+      // احفظ محلياً فوراً، ثم اجمع عمليات الحفظ المتقاربة في كتابة واحدة.
       saveLocalBackup();
       if (!db || !auth || !auth.currentUser || !firestoreReady) {
         updateCloudSyncBadge('🟡 محفوظ محلياً فقط — جلسة Firebase أو تهيئة Firestore غير جاهزة', '#facc15');
         return Promise.resolve(false);
       }
 
-      let snapshot;
-      try {
-        snapshot = firestoreSafeObject({
-          company: state.company || {},
-          ...Object.fromEntries(FIRESTORE_ARRAYS.map(name => [name, Array.isArray(state[name]) ? state[name] : []]))
-        });
-      } catch (snapshotError) {
-        console.error('Could not create a stable save snapshot:', snapshotError);
-        updateCloudSyncBadge('🔴 تعذر تجهيز نسخة البيانات للحفظ', '#f87171');
-        return Promise.resolve(false);
-      }
+      return new Promise(resolve => {
+        firestoreSaveWaiters.push(resolve);
+        if (firestoreSaveTimer) clearTimeout(firestoreSaveTimer);
+        firestoreSaveTimer = setTimeout(() => {
+          firestoreSaveTimer = null;
+          const waiters = firestoreSaveWaiters.splice(0);
+          let snapshot;
+          try {
+            snapshot = firestoreSafeObject({
+              company: state.company || {},
+              ...Object.fromEntries(FIRESTORE_ARRAYS.map(name => [name, Array.isArray(state[name]) ? state[name] : []]))
+            });
+          } catch (snapshotError) {
+            console.error('Could not create a stable save snapshot:', snapshotError);
+            updateCloudSyncBadge('🔴 تعذر تجهيز نسخة البيانات للحفظ', '#f87171');
+            waiters.forEach(done => done(false));
+            return;
+          }
 
-      firestoreSaveQueue = firestoreSaveQueue
-        .catch(() => false) // لا تسمح لفشل سابق بإيقاف كل عمليات الحفظ اللاحقة.
-        .then(() => persistStateToFirestore(snapshot))
-        .then(() => {
-          firestoreLastWriteError = null;
-          firestoreLastWriteAt = new Date();
-          updateCloudSyncBadge('🟢 تم تأكيد كتابة البيانات في Firestore — ' +
-            firestoreLastWriteAt.toLocaleTimeString('ar-IQ'), '#4ade80');
-          return true;
-        })
-        .catch(err => {
-          const code = String(err && err.code ? err.code : 'unknown');
-          const detail = String(err && err.message ? err.message : err || 'خطأ غير معروف').slice(0, 220);
-          firestoreLastWriteError = code + ': ' + detail;
-          console.error('Failed to save data to Cloud Firestore:', err);
-          updateCloudSyncBadge('🔴 فشل الحفظ السحابي (' + code + '): ' + detail, '#f87171');
-          return false;
-        });
-      return firestoreSaveQueue;
+          firestoreSaveQueue = firestoreSaveQueue
+            .catch(() => false)
+            .then(() => persistStateToFirestore(snapshot))
+            .then(() => {
+              firestoreLastWriteError = null;
+              firestoreLastWriteAt = new Date();
+              updateCloudSyncBadge('🟢 تم تأكيد كتابة التغييرات في Firestore — ' +
+                firestoreLastWriteAt.toLocaleTimeString('ar-IQ'), '#4ade80');
+              waiters.forEach(done => done(true));
+              return true;
+            })
+            .catch(err => {
+              const code = String(err && err.code ? err.code : 'unknown');
+              const detail = String(err && err.message ? err.message : err || 'خطأ غير معروف').slice(0, 220);
+              firestoreLastWriteError = code + ': ' + detail;
+              console.error('Failed to save data to Cloud Firestore:', err);
+              updateCloudSyncBadge('🔴 فشل الحفظ السحابي (' + code + '): ' + detail, '#f87171');
+              waiters.forEach(done => done(false));
+              return false;
+            });
+        }, 450);
+      });
     }
-
 
 
     function applySystemBranding() {
