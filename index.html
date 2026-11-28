@@ -1645,6 +1645,9 @@
 let auth = null;
 let firestoreReady = false;
 let firestoreSaveQueue = Promise.resolve();
+let firestoreLastWriteError = null;
+let firestoreLastWriteAt = null;
+let firestoreLastReadAt = null;
 // آخر نسخة مؤكدة من كل سجل في Firestore؛ نستخدمها لكتابة التغييرات فقط
 // حتى لا يستبدل جهاز قديم بيانات سجلات لم تتغير لديه.
 let firestoreSyncedCollections = Object.create(null);
@@ -2552,6 +2555,7 @@ try {
         if (snapshot.exists && snapshot.data().company) {
           state.company = snapshot.data().company;
           saveLocalBackup();
+          firestoreLastReadAt = new Date();
           applySystemBranding();
           renderAfterCloudUpdate();
         }
@@ -2585,7 +2589,12 @@ try {
           }
 
           saveLocalBackup();
-          updateCloudSyncBadge('🟢 متصل بـ Cloud Firestore (مزامنة مباشرة)', '#4ade80');
+          firestoreLastReadAt = new Date();
+          if (firestoreLastWriteError) {
+            updateCloudSyncBadge('🔴 القراءة متصلة لكن آخر حفظ سحابي فشل: ' + firestoreLastWriteError, '#f87171');
+          } else {
+            updateCloudSyncBadge('🔵 اتصال القراءة بالسحابة يعمل؛ بانتظار تأكيد الحفظ', '#93c5fd');
+          }
           if (!firstSnapshotByCollection && ((state.orders || []).length > oldOrdersCount || (state.receipts || []).length > oldReceiptsCount)) {
             playNotificationSound();
           }
@@ -2650,7 +2659,8 @@ try {
         applySystemBranding();
         firestoreReady = true;
         subscribeToFirestoreChanges();
-        updateCloudSyncBadge('🟢 تم الاتصال بـ Cloud Firestore', '#4ade80');
+        firestoreLastReadAt = new Date();
+        updateCloudSyncBadge('🔵 تم تحميل البيانات من Firestore؛ لم يُؤكَّد الحفظ إلا بعد أول كتابة ناجحة', '#93c5fd');
         renderAfterCloudUpdate();
         return true;
       } catch (error) {
@@ -2692,21 +2702,33 @@ try {
     }
 
     function saveData() {
+      // حفظ محلي فوري، لكن لا نعتبره حفظاً سحابياً.
       saveLocalBackup();
       if (!db || !auth || !auth.currentUser || !firestoreReady) {
-        updateCloudSyncBadge('🟡 البيانات محفوظة على هذا الجهاز فقط - المزامنة السحابية غير جاهزة', '#facc15');
+        updateCloudSyncBadge('🟡 محفوظ محلياً فقط — Firebase أو جلسة الدخول أو تهيئة Firestore غير جاهزة', '#facc15');
         return Promise.resolve(false);
       }
 
       firestoreSaveQueue = firestoreSaveQueue
         .then(() => persistStateToFirestore())
         .then(() => {
-          updateCloudSyncBadge('🟢 تم حفظ التغييرات ومزامنتها مع Firestore', '#4ade80');
+          firestoreLastWriteError = null;
+          firestoreLastWriteAt = new Date();
+          updateCloudSyncBadge('🟢 تم تأكيد كتابة البيانات في Firestore — ' +
+            firestoreLastWriteAt.toLocaleTimeString('ar-IQ'), '#4ade80');
           return true;
         })
         .catch(err => {
+          const code = String(err && err.code ? err.code : 'unknown');
+          const detail = String(err && err.message ? err.message : err || 'خطأ غير معروف').slice(0, 180);
+          firestoreLastWriteError = code + ': ' + detail;
           console.error('Failed to save data to Cloud Firestore:', err);
-          updateCloudSyncBadge('🔴 فشل حفظ البيانات سحابياً - بقيت نسخة محلية فقط', '#f87171');
+          let hint = '';
+          if (code.includes('permission-denied')) hint = ' — تحقق من قواعد Firestore وصلاحية الكتابة للحساب';
+          else if (code.includes('unauthenticated')) hint = ' — جلسة Firebase غير مصادق عليها';
+          else if (code.includes('unavailable') || code.includes('network')) hint = ' — تحقق من الإنترنت وحالة Firebase';
+          else if (code.includes('resource-exhausted')) hint = ' — تم تجاوز حد أو حجم مسموح في Firestore';
+          updateCloudSyncBadge('🔴 فشل الحفظ السحابي (' + code + ')' + hint, '#f87171');
           return false;
         });
       return firestoreSaveQueue;
@@ -2870,7 +2892,7 @@ try {
         document.getElementById('authScreen').classList.add('hidden');
         document.getElementById('appScreen').classList.remove('hidden');
         setupDashboardView();
-        updateCloudSyncBadge('🟢 تمت استعادة الجلسة والاتصال بالسحابة', '#4ade80');
+        updateCloudSyncBadge('🔵 تمت استعادة الجلسة؛ اتصال القراءة بالسحابة جاهز', '#93c5fd');
       } catch (error) {
         console.error('Firebase session restore error:', error);
         if (status) { status.textContent = error.message || 'تعذر استعادة الجلسة. يرجى تسجيل الدخول يدوياً.'; status.dataset.state = 'error'; }
