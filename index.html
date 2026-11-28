@@ -2354,13 +2354,9 @@ try {
         }
       });
 
-      // الحذف الصريح يقتصر على سجل كان معروفاً في النسخة المتزامنة ثم أزيل محلياً.
-      // لا نجلب المجموعة ونحذف مستندات مجهولة قد تكون أضيفت من جهاز آخر.
-      Object.keys(previous).forEach(docId => {
-        if (!Object.prototype.hasOwnProperty.call(next, docId)) {
-          operations.push({ type: 'delete', ref: collectionRef.doc(docId) });
-        }
-      });
+      // لا نحذف مستندات من Firestore اعتماداً على مصفوفة جهاز واحد؛ قد تكون
+      // المصفوفة قديمة أو لم يصلها بعد سجل أضافه مندوب/جهاز آخر.
+      // الحذف يجب أن يتم لاحقاً بعملية حذف صريحة تستهدف documentId فقط.
 
       for (let i = 0; i < operations.length; i += 400) {
         const batch = db.batch();
@@ -2386,17 +2382,19 @@ try {
     }
 
 
-    async function persistStateToFirestore() {
+    async function persistStateToFirestore(sourceState = state) {
       if (!db) throw new Error('Firebase Firestore is not initialized');
+      if (!auth || !auth.currentUser) throw new Error('لا توجد جلسة Firebase فعالة للحفظ.');
       const rootRef = getFirestoreRootRef();
       await rootRef.set({
-        company: firestoreSafeObject(state.company || {}),
+        company: firestoreSafeObject(sourceState.company || {}),
         updatedAt: new Date().toISOString(),
         schemaVersion: 1
       }, { merge: true });
 
+      // احفظ نسخة البيانات التي التُقطت لحظة طلب الحفظ، لا state المتغيرة لاحقاً.
       await Promise.all(FIRESTORE_ARRAYS.map(name =>
-        writeFirestoreCollection(name, Array.isArray(state[name]) ? state[name] : [])
+        writeFirestoreCollection(name, Array.isArray(sourceState[name]) ? sourceState[name] : [])
       ));
     }
 
@@ -2702,15 +2700,28 @@ try {
     }
 
     function saveData() {
-      // حفظ محلي فوري، لكن لا نعتبره حفظاً سحابياً.
+      // احفظ محلياً فوراً، ثم التقط نسخة مستقلة حتى لا تتغير أثناء انتظار الطابور.
       saveLocalBackup();
       if (!db || !auth || !auth.currentUser || !firestoreReady) {
-        updateCloudSyncBadge('🟡 محفوظ محلياً فقط — Firebase أو جلسة الدخول أو تهيئة Firestore غير جاهزة', '#facc15');
+        updateCloudSyncBadge('🟡 محفوظ محلياً فقط — جلسة Firebase أو تهيئة Firestore غير جاهزة', '#facc15');
+        return Promise.resolve(false);
+      }
+
+      let snapshot;
+      try {
+        snapshot = firestoreSafeObject({
+          company: state.company || {},
+          ...Object.fromEntries(FIRESTORE_ARRAYS.map(name => [name, Array.isArray(state[name]) ? state[name] : []]))
+        });
+      } catch (snapshotError) {
+        console.error('Could not create a stable save snapshot:', snapshotError);
+        updateCloudSyncBadge('🔴 تعذر تجهيز نسخة البيانات للحفظ', '#f87171');
         return Promise.resolve(false);
       }
 
       firestoreSaveQueue = firestoreSaveQueue
-        .then(() => persistStateToFirestore())
+        .catch(() => false) // لا تسمح لفشل سابق بإيقاف كل عمليات الحفظ اللاحقة.
+        .then(() => persistStateToFirestore(snapshot))
         .then(() => {
           firestoreLastWriteError = null;
           firestoreLastWriteAt = new Date();
@@ -2720,19 +2731,15 @@ try {
         })
         .catch(err => {
           const code = String(err && err.code ? err.code : 'unknown');
-          const detail = String(err && err.message ? err.message : err || 'خطأ غير معروف').slice(0, 180);
+          const detail = String(err && err.message ? err.message : err || 'خطأ غير معروف').slice(0, 220);
           firestoreLastWriteError = code + ': ' + detail;
           console.error('Failed to save data to Cloud Firestore:', err);
-          let hint = '';
-          if (code.includes('permission-denied')) hint = ' — تحقق من قواعد Firestore وصلاحية الكتابة للحساب';
-          else if (code.includes('unauthenticated')) hint = ' — جلسة Firebase غير مصادق عليها';
-          else if (code.includes('unavailable') || code.includes('network')) hint = ' — تحقق من الإنترنت وحالة Firebase';
-          else if (code.includes('resource-exhausted')) hint = ' — تم تجاوز حد أو حجم مسموح في Firestore';
-          updateCloudSyncBadge('🔴 فشل الحفظ السحابي (' + code + ')' + hint, '#f87171');
+          updateCloudSyncBadge('🔴 فشل الحفظ السحابي (' + code + '): ' + detail, '#f87171');
           return false;
         });
       return firestoreSaveQueue;
     }
+
 
 
     function applySystemBranding() {
@@ -5991,7 +5998,7 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       }
     }
 
-    function saveCustomer(e) {
+    async function saveCustomer(e) {
       e.preventDefault();
       const gpsVal = document.getElementById('custGps').value.trim();
       if(!gpsVal) return alert("الرجاء الضغط على زر 'التقاط موقعي الحالي (GPS)' لتحديد إحداثيات الزبون أولاً.");
@@ -6009,8 +6016,10 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
         createdByName: state.currentUser ? state.currentUser.name : '',
         createdByRole: state.currentUser ? state.currentUser.role : ''
       });
-      saveData();
-      alert("تم حفظ الزبون الجديد مع موقع GPS بنجاح.");
+      const cloudSaved = await saveData();
+      alert(cloudSaved
+        ? "تم حفظ الزبون في السحابة بنجاح وسيظهر لدى المدير."
+        : "تمت إضافة الزبون على هذه الشاشة فقط، لكن لم يتأكد حفظه في السحابة. لا تسجل الخروج. افحص رسالة المزامنة الحمراء/الصفراء.");
       e.target.reset();
       document.getElementById('custCountryCode').value = '+964';
       renderDelegateView();
@@ -6234,7 +6243,7 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       window.open(`https://api.whatsapp.com/send?phone=${formatIraqiPhoneForWhatsApp(cust.phone)}&text=${encodeURIComponent(text)}`, '_blank');
     }
 
-    function createInvoice(e) {
+    async function createInvoice(e) {
       e.preventDefault();
       if (currentCartItems.length === 0) return alert("السلة فارغة.");
       const cid = document.getElementById('invoiceCustomerSelect').value;
@@ -6299,8 +6308,11 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       currentCartItems = [];
       localStorage.removeItem('app_current_cart');
       document.getElementById('invoiceNotes').value = '';
-      saveData();
+      const cloudSaved = await saveData();
       renderDelegateView();
+      if (!cloudSaved) {
+        alert('تم إنشاء الفاتورة محلياً، لكن لم يتأكد حفظها في Firestore. لا تسجل الخروج حتى تظهر رسالة تأكيد الحفظ الخضراء.');
+      }
     }
 
     function renderDriverView() {
