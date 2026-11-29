@@ -733,6 +733,11 @@
 </style>
 <style>
 
+
+    .invoice-edit-item{padding:14px;margin:12px 0;border:1px solid #dbe5ef;border-radius:13px;background:#f8fbff}
+    .invoice-edit-item[hidden],.customer-ledger-customer-row[hidden]{display:none!important}
+    .invoice-edit-item .editor-grid{gap:10px}
+
     /* نوافذ التعديل الاحترافية */
     .editor-modal{position:fixed;inset:0;z-index:100500;background:rgba(15,23,42,.68);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:16px;direction:rtl}
     .editor-panel{width:min(860px,100%);max-height:min(92vh,950px);overflow:auto;background:#fff;border-radius:20px;box-shadow:0 25px 80px rgba(0,0,0,.3);border:1px solid #dbeafe}
@@ -2050,6 +2055,12 @@ try {
         const customer = (state.customers || []).find(item => String(item.id) === option.value);
         option.hidden = !!query && !`${customer?.name || ''} ${customer?.storeName || ''} ${customer?.phone || ''}`.toLowerCase().includes(query);
       });
+      const list = document.getElementById(`${prefix}CustomerLedgerCustomers`);
+      if (list) list.querySelectorAll('.customer-ledger-customer-row').forEach(row => {
+        const customer = (state.customers || []).find(item => String(item.id) === String(row.dataset.customerId || ''));
+        const haystack = `${customer?.name || ''} ${customer?.storeName || ''} ${customer?.phone || ''}`.toLowerCase();
+        row.hidden = !!query && !haystack.includes(query);
+      });
     }
 
     function selectCustomerAccount(role, customerId) {
@@ -2081,7 +2092,7 @@ try {
       customersBox.innerHTML = accountRows.length ? `
         <div class="customer-ledger-list">
           ${accountRows.map(({customer,data}) => `
-            <div class="customer-ledger-customer-row">
+            <div class="customer-ledger-customer-row" data-customer-id="${customerLedgerEscape(customer.id)}">
               <div><strong>${customerLedgerEscape(customer.storeName || customer.name)}</strong><small>${customerLedgerEscape(customer.name)} · ${data.orders.length} فاتورة</small></div>
               <strong class="${data.balance > 0 ? 'ledger-debt' : data.balance < 0 ? 'ledger-credit' : 'ledger-zero'}">${Math.abs(data.balance).toLocaleString('en-US')} د.ع ${data.balance > 0 ? 'مستحق' : data.balance < 0 ? 'رصيد للزبون' : 'مسدد'}</strong>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
@@ -2091,6 +2102,7 @@ try {
               </div>
             </div>`).join('')}
         </div>` : '<p class="muted-note">لا يوجد زبائن مسجلون.</p>';
+      filterCustomerLedgerOptions(role);
 
       if (!selectedCustomer) {
         summary.innerHTML = '<p class="muted-note">اختر زبوناً من القائمة لعرض جميع فواتيره وسندات القبض والتسويات الخاصة به.</p>';
@@ -4100,18 +4112,51 @@ try {
       return !!(state.currentUser && state.currentUser.role === 'admin');
     }
 
-    function deleteInvoiceByAdmin(orderId) {
+    async function deleteInvoiceByAdmin(orderId) {
       if (!isCurrentUserAdmin()) return alert('حذف الفواتير متاح للمدير فقط.');
       const invoice = (state.orders || []).find(item => String(item.id) === String(orderId));
       if (!invoice) return alert('الفاتورة غير موجودة أو تم حذفها مسبقاً.');
       const label = `الفاتورة #${invoice.id} — ${invoice.customerName || 'بدون اسم زبون'} — ${Number(invoice.totalPrice || 0).toLocaleString('en-US')} د.ع`;
-      if (!confirm(`هل أنت متأكد من حذف ${label}؟\nسيتم حذف الفاتورة من سجل النظام وتحديث الحسابات المرتبطة بها. لا يمكن التراجع عن هذا الإجراء.`)) return;
-      state.orders = (state.orders || []).filter(item => String(item.id) !== String(orderId));
-      saveData();
-      if (window.activeStaffProfile) renderStaffAccountProfile();
-      renderAdminView();
-      renderCustomerAccountsPanel('admin');
-      alert('تم حذف الفاتورة وحفظ التغيير.');
+      if (!confirm(`هل أنت متأكد من حذف ${label}؟\nسيتم حذفها من الجهاز ومن سجل Firestore السحابي وتحديث الحسابات المرتبطة بها. لا يمكن التراجع عن هذا الإجراء.`)) return;
+      const previousOrders = state.orders;
+      let cloudInvoiceDeleted = false;
+      state.orders = previousOrders.filter(item => String(item.id) !== String(orderId));
+      saveLocalBackup();
+      try {
+        // انتظر أي حفظ مجدول سابق حتى لا يعيد كتابة لقطة قديمة بعد الحذف.
+        if (firestoreSaveTimer) {
+          clearTimeout(firestoreSaveTimer);
+          firestoreSaveTimer = null;
+          const pending = firestoreSaveWaiters.splice(0);
+          if (pending.length) {
+            const snapshot = firestoreSafeObject({company:state.company||{}, ...Object.fromEntries(FIRESTORE_ARRAYS.map(name => [name, Array.isArray(state[name]) ? state[name] : []]))});
+            firestoreSaveQueue = firestoreSaveQueue.catch(()=>false).then(()=>persistStateToFirestore(snapshot));
+            const ok = await firestoreSaveQueue.then(()=>true).catch(()=>false);
+            pending.forEach(done=>done(ok));
+            if (!ok) throw new Error('تعذر إكمال الحفظ السحابي السابق.');
+          }
+        }
+        if (!db || !auth || !auth.currentUser || !firestoreReady) throw new Error('لا يوجد اتصال سحابي مؤكد؛ لم يتم حذف الفاتورة من Firestore.');
+        await firestoreSaveQueue.catch(()=>false);
+        await getFirestoreRootRef().collection('orders').doc(String(orderId)).delete();
+        cloudInvoiceDeleted = true;
+        if (firestoreSyncedCollections.orders) delete firestoreSyncedCollections.orders[String(orderId)];
+        const saved = await saveData();
+        if (!saved) throw new Error('حُذفت الفاتورة من السحابة، لكن تعذر تأكيد مزامنة بقية البيانات.');
+        if (window.activeStaffProfile) renderStaffAccountProfile();
+        renderAdminView();
+        renderCustomerAccountsPanel('admin');
+        alert('تم حذف الفاتورة نهائياً من Firestore وتحديث حسابات الزبائن.');
+      } catch (error) {
+        console.error('Invoice deletion failed:', error);
+        // لا نعرض نجاحاً وهمياً. استعد السجل محلياً إذا لم يكتمل الحذف السحابي.
+        const stillExists = (state.orders || []).some(item => String(item.id) === String(orderId));
+        if (!cloudInvoiceDeleted && !stillExists) state.orders = previousOrders;
+        saveLocalBackup();
+        alert('تعذر تأكيد حذف الفاتورة من السحابة: ' + (error.message || error) + '\nلم نعرض رسالة نجاح. تحقق من اتصال الإنترنت وصلاحيات Firestore ثم أعد المحاولة.');
+        renderAdminView();
+        renderCustomerAccountsPanel('admin');
+      }
     }
 
     function deleteCustomerRecord(customerId) {
@@ -4129,39 +4174,164 @@ try {
       alert('تم حذف سجل العميل/الماركت وحفظ التغيير.');
     }
 
+    function canEditInvoice(order) {
+      if (!order || !state.currentUser) return false;
+      if (state.currentUser.role === 'admin') return true;
+      return state.currentUser.role === 'delegate' && String(order.delegateId) === String(state.currentUser.id);
+    }
+
     function openEditInvoiceModal(orderId) {
-      window.currentEditOrderId = orderId;
-      const o = state.orders.find(x => x.id === orderId);
-      if(!o) return;
-      document.getElementById('editInvIdTitle').innerText = o.id;
-      document.getElementById('editInvCustomerName').value = o.customerName;
-      document.getElementById('editInvTotalPrice').value = o.totalPrice;
-      document.getElementById('editInvPaymentType').value = o.paymentType;
-      document.getElementById('editInvPaidAmount').value = o.paidAmount || 0;
-      document.getElementById('editInvNotes').value = o.notes || '';
-      document.getElementById('editInvoiceModal').classList.remove('hidden');
+      const order = (state.orders || []).find(item => String(item.id) === String(orderId));
+      if (!order) return alert('الفاتورة غير موجودة.');
+      if (!canEditInvoice(order)) return alert('تعديل الفاتورة متاح للمدير أو للمندوب الذي أصدر هذه الفاتورة فقط.');
+      const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+      const productOptions = (selectedId) => '<option value="">اختر المنتج...</option>' + (state.products || []).map(product => `<option value="${esc(product.id)}" ${String(product.id)===String(selectedId)?'selected':''}>${esc(product.name)}</option>`).join('');
+      const makeRow = item => {
+        const product = (state.products || []).find(p => String(p.id) === String(item.productId));
+        const flavors = product && Array.isArray(product.flavors) ? product.flavors : [];
+        const flavorOptions = flavors.map(f => `<option value="${esc(f.name)}" ${String(f.name)===String(item.flavor)?'selected':''}>${esc(f.name)}</option>`).join('');
+        const fallbackFlavor = !flavors.some(f => String(f.name)===String(item.flavor)) ? `<option value="${esc(item.flavor||'') }" selected>${esc(item.flavor||'بدون نكهة')}</option>` : '';
+        return `<div class="invoice-edit-item" data-invoice-item>
+          <div class="editor-grid">
+            <div class="editor-field"><label>المنتج</label><select data-item-product>${productOptions(item.productId)}</select></div>
+            <div class="editor-field"><label>النكهة</label><select data-item-flavor>${flavorOptions}${fallbackFlavor}</select></div>
+            <div class="editor-field"><label>الكمية (كارتون)</label><input data-item-qty type="number" min="1" step="1" value="${Math.max(1,Number(item.quantity)||1)}"></div>
+            <div class="editor-field"><label>سعر الكارتون (د.ع)</label><input data-item-price type="number" min="0" step="any" value="${Number(item.baseUnitPrice ?? item.unitPrice)||0}"></div>
+          </div><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px"><strong data-item-total>${(Number(item.quantity||0)*Number(item.unitPrice||0)).toLocaleString('en-US')} د.ع</strong><button type="button" class="btn-danger" data-remove-item>إلغاء هذا المنتج</button></div>
+        </div>`;
+      };
+      const body = `<div class="editor-grid">
+        <div class="editor-field"><label>رقم الفاتورة</label><input value="#${esc(order.id)}" disabled></div>
+        <div class="editor-field"><label>اسم الزبون والمحل</label><input id="editOrderCustomer" value="${esc(order.customerName||'')}" required></div>
+        <div class="editor-field"><label>نوع الدفع</label><select id="editOrderPayment"><option value="cash" ${order.paymentType==='cash'?'selected':''}>نقداً بالكامل</option><option value="credit" ${order.paymentType==='credit'?'selected':''}>آجل بالكامل</option><option value="partial" ${order.paymentType==='partial'?'selected':''}>دفع جزئي</option></select></div>
+        <div class="editor-field"><label>المبلغ المدفوع (د.ع)</label><input id="editOrderPaid" type="number" min="0" step="1" value="${Number(order.paidAmount)||0}"></div>
+        <div class="editor-field full"><label>ملاحظات الفاتورة</label><textarea id="editOrderNotes">${esc(order.notes||'')}</textarea></div>
+      </div>
+      <div class="editor-section"><h3>المنتجات داخل الفاتورة</h3><div id="invoiceEditItems">${(Array.isArray(order.items)?order.items:[]).map(makeRow).join('')}</div>
+        <button type="button" class="btn-primary" id="addInvoiceEditItem">＋ إضافة منتج</button>
+        <p class="editor-hint">إلغاء المنتج يزيله من الفاتورة. يعيد النظام الكمية القديمة إلى المخزون ثم يخصم الكميات الجديدة عند الحفظ.</p>
+        <div class="customer-ledger-customer-title" style="margin-top:12px"><strong>إجمالي الفاتورة بعد التعديل</strong><strong id="invoiceEditGrandTotal">${Number(order.totalPrice||0).toLocaleString('en-US')} د.ع</strong></div>
+      </div>`;
+      const root = openRecordEditor(`تعديل الفاتورة #${esc(order.id)}`, 'يمكن للمدير والمندوب مصدر الفاتورة إضافة المنتجات أو إلغاء المنتجات الخاطئة.', body, async modal => {
+        const newItems = [];
+        modal.querySelectorAll('[data-invoice-item]').forEach(row => {
+          const productId = row.querySelector('[data-item-product]').value;
+          const product = (state.products || []).find(p => String(p.id) === String(productId));
+          const flavor = row.querySelector('[data-item-flavor]').value;
+          const quantity = Number(row.querySelector('[data-item-qty]').value);
+          const unitPrice = Number(row.querySelector('[data-item-price]').value);
+          if (!productId || !product || !flavor || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitPrice) || unitPrice < 0) throw new Error('أكمل المنتج والنكهة والكمية والسعر لكل سطر، أو احذف السطر غير المطلوب.');
+          const old = (order.items || []).find(i => String(i.productId)===String(productId) && String(i.flavor)===String(flavor));
+          const unitCommission = Number(old?.unitCommission ?? product.commission ?? 0);
+          newItems.push({productId:product.id,productName:product.name,flavor,baseUnitPrice:unitPrice,unitPrice,quantity,totalPrice:unitPrice*quantity,unitCommission,totalCommission:unitCommission*quantity});
+        });
+        if (!newItems.length) throw new Error('لا يمكن حفظ فاتورة بدون منتجات.');
+        // تطبيق خصم الكمية نفسه المستخدم عند إنشاء الفاتورة.
+        const discountGroups = new Map();
+        newItems.forEach(item => {
+          const product = (state.products || []).find(p=>String(p.id)===String(item.productId));
+          const key = `${item.productId}__${Math.round(Number(item.baseUnitPrice||0)*100)/100}`;
+          if (!discountGroups.has(key)) discountGroups.set(key,{items:[],quantity:0,product});
+          const group=discountGroups.get(key); group.items.push(item); group.quantity+=Number(item.quantity||0);
+        });
+        discountGroups.forEach(group=>{
+          const threshold=Number(group.product?.minQtyDiscount||0);
+          const discount=Number(group.product?.discountPerCarton||0);
+          const qualifies=threshold>0 && discount>0 && group.quantity>=threshold;
+          group.items.forEach(item=>{
+            item.unitPrice=qualifies?Math.max(0,Number(item.baseUnitPrice||0)-discount):Number(item.baseUnitPrice||0);
+            item.totalPrice=item.unitPrice*Number(item.quantity||0);
+            item.discountApplied=qualifies?Math.min(discount,Number(item.baseUnitPrice||0)):0;
+            item.discountGroupQuantity=group.quantity; item.discountThreshold=threshold;
+          });
+        });
+        const total = newItems.reduce((sum,item)=>sum+item.totalPrice,0);
+        const paymentType = modal.querySelector('#editOrderPayment').value;
+        let paid = Number(modal.querySelector('#editOrderPaid').value||0);
+        if (!Number.isFinite(paid) || paid < 0 || paid > total) throw new Error('المبلغ المدفوع يجب أن يكون بين صفر وإجمالي الفاتورة.');
+        if (paymentType === 'cash') paid = total;
+        if (paymentType === 'credit') paid = 0;
+        // احتفظ بنسخة تراجع محلية إذا رفض Firestore التعديل.
+        const orderBackup = JSON.parse(JSON.stringify(order));
+        const productsBackup = JSON.parse(JSON.stringify(state.products || []));
+        const notificationsBackup = JSON.parse(JSON.stringify(state.notifications || []));
+        try {
+        // إعادة الكميات القديمة للمخزون ثم خصم تفاصيل الفاتورة المعدلة.
+        (order.items || []).forEach(item => {
+          const product = (state.products || []).find(p=>String(p.id)===String(item.productId));
+          if (!product) return;
+          product.totalStock = Number(product.totalStock||0) + Number(item.quantity||0);
+          const flavor = (product.flavors||[]).find(f=>String(f.name)===String(item.flavor));
+          if (flavor) flavor.stock = Number(flavor.stock||0) + Number(item.quantity||0);
+        });
+        newItems.forEach(item => {
+          const product = (state.products || []).find(p=>String(p.id)===String(item.productId));
+          if (!product) return;
+          product.totalStock = Math.max(0,Number(product.totalStock||0)-item.quantity);
+          const flavor = (product.flavors||[]).find(f=>String(f.name)===String(item.flavor));
+          if (flavor) flavor.stock = Math.max(0,Number(flavor.stock||0)-item.quantity);
+        });
+        order.customerName = modal.querySelector('#editOrderCustomer').value.trim();
+        order.items = newItems; order.totalPrice = total;
+        order.delegateCommission = newItems.reduce((sum,item)=>sum+Number(item.totalCommission||0),0);
+        order.paymentType = paymentType; order.paidAmount = paid;
+        order.notes = modal.querySelector('#editOrderNotes').value.trim();
+        order.updatedAt = new Date().toISOString();
+        order.updatedBy = state.currentUser.name || (state.currentUser.role==='admin'?'المدير':'المندوب');
+        order.updatedByRole = state.currentUser.role;
+        const saved = await saveData();
+        if (!saved) throw new Error('تم تحديث البيانات محلياً، لكن لم يتأكد حفظها في Firestore. تحقق من الاتصال ثم أعد الحفظ.');
+        const otherRole = state.currentUser.role === 'admin' ? 'delegate' : 'admin';
+        const targetId = otherRole === 'delegate' ? order.delegateId : null;
+        pushNotification(otherRole, `تعديل الفاتورة #${order.id}`, `تم تعديل الفاتورة من قبل ${state.currentUser.name||'مستخدم النظام'}، الزبون: ${order.customerName}، الإجمالي الجديد: ${total.toLocaleString('en-US')} د.ع.`, targetId);
+        const notificationSaved = await saveData();
+        if (!notificationSaved) throw new Error('تم حفظ الفاتورة لكن لم يتأكد حفظ إشعار التعديل في Firestore.');
+        } catch (saveError) {
+          const orderIndex = (state.orders || []).findIndex(item => String(item.id) === String(order.id));
+          if (orderIndex >= 0) state.orders[orderIndex] = orderBackup;
+          state.products = productsBackup;
+          state.notifications = notificationsBackup;
+          saveLocalBackup();
+          throw saveError;
+        }
+        if (typeof renderAdminView==='function' && state.currentUser.role==='admin') renderAdminView();
+        if (typeof renderDelegateView==='function' && state.currentUser.role==='delegate') renderDelegateView();
+        if (document.getElementById('adminCustomerLedgerSelect')) renderCustomerAccountsPanel('admin');
+        if (document.getElementById('delegateCustomerLedgerSelect')) renderCustomerAccountsPanel('delegate');
+        if (window.activeStaffProfile && typeof renderStaffAccountProfile==='function') renderStaffAccountProfile();
+      });
+      const itemsBox = root.querySelector('#invoiceEditItems');
+      const refreshTotal = () => {
+        let sum=0;
+        itemsBox.querySelectorAll('[data-invoice-item]').forEach(row=>{
+          const qty=Number(row.querySelector('[data-item-qty]').value)||0;
+          const price=Number(row.querySelector('[data-item-price]').value)||0;
+          const line=qty*price; sum+=line;
+          row.querySelector('[data-item-total]').textContent=line.toLocaleString('en-US')+' د.ع';
+        });
+        root.querySelector('#invoiceEditGrandTotal').textContent=sum.toLocaleString('en-US')+' د.ع';
+      };
+      const bindRow = row => {
+        row.querySelectorAll('[data-item-qty],[data-item-price]').forEach(input=>input.addEventListener('input',refreshTotal));
+        row.querySelector('[data-item-product]').addEventListener('change',e=>{
+          const product=(state.products||[]).find(p=>String(p.id)===String(e.target.value));
+          const flavorSelect=row.querySelector('[data-item-flavor]');
+          flavorSelect.innerHTML=(product?.flavors||[]).map(f=>`<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('') || '<option value="">بدون نكهة معرفة</option>';
+          row.querySelector('[data-item-price]').value=Number(product?.price||0); refreshTotal();
+        });
+        row.querySelector('[data-remove-item]').addEventListener('click',()=>{row.remove();refreshTotal();});
+      };
+      itemsBox.querySelectorAll('[data-invoice-item]').forEach(bindRow);
+      root.querySelector('#addInvoiceEditItem').addEventListener('click',()=>{
+        const row=document.createElement('div'); row.className='invoice-edit-item'; row.setAttribute('data-invoice-item','');
+        row.innerHTML=`<div class="editor-grid"><div class="editor-field"><label>المنتج</label><select data-item-product>${productOptions('')}</select></div><div class="editor-field"><label>النكهة</label><select data-item-flavor><option value="">اختر المنتج أولاً</option></select></div><div class="editor-field"><label>الكمية (كارتون)</label><input data-item-qty type="number" min="1" step="1" value="1"></div><div class="editor-field"><label>سعر الكارتون (د.ع)</label><input data-item-price type="number" min="0" step="any" value="0"></div></div><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px"><strong data-item-total>0 د.ع</strong><button type="button" class="btn-danger" data-remove-item>إلغاء هذا المنتج</button></div>`;
+        itemsBox.appendChild(row); bindRow(row); refreshTotal();
+      });
+      refreshTotal();
     }
 
-    function closeEditInvoiceModal() {
-      document.getElementById('editInvoiceModal').classList.add('hidden');
-    }
-
-    function saveEditedInvoice(e) {
-      e.preventDefault();
-      const o = state.orders.find(x => x.id === window.currentEditOrderId);
-      if(!o) return;
-
-      o.customerName = document.getElementById('editInvCustomerName').value;
-      o.totalPrice = parseFloat(document.getElementById('editInvTotalPrice').value) || o.totalPrice;
-      o.paymentType = document.getElementById('editInvPaymentType').value;
-      o.paidAmount = parseFloat(document.getElementById('editInvPaidAmount').value) || 0;
-      o.notes = document.getElementById('editInvNotes').value;
-
-      saveData();
-      closeEditInvoiceModal();
-      alert("تم حفظ التعديلات على الفاتورة بنجاح.");
-      renderAdminView();
-    }
+    function closeEditInvoiceModal() { closeRecordEditor(); }
+    function saveEditedInvoice(e) { if (e) e.preventDefault(); }
 
     function staffMoney(value) { return `${Number(value || 0).toLocaleString('en-US')} د.ع`; }
     function staffPaidForOrder(order) {
@@ -6829,7 +6999,7 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       try { localStorage.setItem('salesSystemZoom', String(systemZoomLevel)); } catch (_) {}
     }
     function changeSystemZoom(delta) {
-      systemZoomLevel = Math.min(1.3, Math.max(0.8, Math.round((systemZoomLevel + delta) * 10) / 10));
+      systemZoomLevel = Math.min(1.3, Math.max(0.25, Math.round((systemZoomLevel + delta) * 20) / 20));
       applySystemZoom();
     }
     function resetSystemZoom() { systemZoomLevel = 1; applySystemZoom(); }
@@ -6890,7 +7060,7 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
     }
     try {
       const savedZoom = Number(localStorage.getItem('salesSystemZoom'));
-      if (Number.isFinite(savedZoom) && savedZoom >= 0.8 && savedZoom <= 1.3) systemZoomLevel = savedZoom;
+      if (Number.isFinite(savedZoom) && savedZoom >= 0.25 && savedZoom <= 1.3) systemZoomLevel = savedZoom;
     } catch (_) {}
 
     // مستمع احتياطي مباشر لأزرار اختيار الدور؛ يضمن الاستجابة للمس على الهاتف.
