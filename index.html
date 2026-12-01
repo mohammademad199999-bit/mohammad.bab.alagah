@@ -679,6 +679,21 @@
   user-select:text;
 }
 
+
+    /* زر رجوع عائم قابل للسحب */
+    .floating-back-button{
+      position:fixed;right:18px;bottom:22px;z-index:2600;
+      width:42px;height:42px;border-radius:50%;
+      display:grid;place-items:center;background:#173b59;color:#fff;
+      border:1px solid rgba(255,255,255,.8);
+      box-shadow:0 5px 18px rgba(15,35,60,.24);
+      font-size:25px;line-height:1;cursor:grab;touch-action:none;
+      user-select:none;-webkit-user-select:none;opacity:.92;
+    }
+    .floating-back-button:active{cursor:grabbing;transform:scale(.96)}
+    .floating-back-button span{display:block;transform:scaleX(-1)}
+    @media(max-width:600px){.floating-back-button{width:40px;height:40px;right:12px;bottom:calc(68px + env(safe-area-inset-bottom));}}
+
 </style>
 
 <style id="invoice-table-final-tight-layout">
@@ -766,6 +781,10 @@
     <button type="button" onclick="changeSystemZoom(-0.1)" aria-label="تصغير">−</button>
     <button type="button" class="zoom-reset" onclick="resetSystemZoom()">إعادة</button>
   </div>
+
+  <button type="button" id="floatingBackButton" class="floating-back-button" aria-label="رجوع خطوة واحدة" title="رجوع خطوة واحدة">
+    <span aria-hidden="true">↶</span>
+  </button>
 
   <!-- شاشة تسجيل الدخول -->
   <div id="authScreen" class="auth-container">
@@ -4159,19 +4178,80 @@ try {
       }
     }
 
-    function deleteCustomerRecord(customerId) {
+    async function deleteCustomerRecord(customerId) {
       if (!isCurrentUserAdmin()) return alert('حذف اسم العميل أو الماركت متاح للمدير فقط.');
-      const customer = (state.customers || []).find(item => String(item.id) === String(customerId));
-      if (!customer) return alert('العميل غير موجود أو تم حذفه مسبقاً.');
+      const customerIndex = (state.customers || []).findIndex(item => String(item.id) === String(customerId));
+      if (customerIndex < 0) return alert('العميل غير موجود أو تم حذفه مسبقاً.');
+      const customer = state.customers[customerIndex];
       const linkedOrders = (state.orders || []).filter(order => String(order.customerId || '') === String(customerId));
       const title = `${customer.storeName || customer.name} — ${customer.name}`;
-      const warning = linkedOrders.length ? `\nيوجد ${linkedOrders.length} فاتورة مرتبطة به؛ ستبقى الفواتير محفوظة كسجل تاريخي، وسيُحذف سجل العميل من قائمة العملاء فقط.` : '\nسيُحذف سجل العميل من قائمة العملاء.';
+      const warning = linkedOrders.length
+        ? `\nيوجد ${linkedOrders.length} فاتورة مرتبطة به؛ ستبقى الفواتير محفوظة كسجل تاريخي، وسيُحذف سجل العميل من قائمة العملاء فقط.`
+        : '\nسيُحذف سجل العميل من قائمة العملاء.';
       if (!confirm(`هل تريد حذف العميل/الماركت: ${title}؟${warning}\nلا يمكن التراجع عن هذا الإجراء.`)) return;
-      state.customers = (state.customers || []).filter(item => String(item.id) !== String(customerId));
-      saveData();
-      renderAdminView();
-      renderCustomerAccountsPanel('admin');
-      alert('تم حذف سجل العميل/الماركت وحفظ التغيير.');
+
+      if (!db || !auth || !auth.currentUser || !firestoreReady) {
+        return alert('لا يمكن حذف العميل الآن: اتصال Firebase غير جاهز. لم يتم حذف أي بيانات.');
+      }
+
+      const previousCustomers = state.customers;
+      const docId = firestoreItemDocumentId(customer, customerIndex);
+      const deleteButton = Array.from(document.querySelectorAll('.customer-ledger-customer-row button.btn-danger'))
+        .find(button => String(button.getAttribute('onclick') || '').includes(`deleteCustomerRecord(${Number(customerId)})`));
+      if (deleteButton) { deleteButton.disabled = true; deleteButton.textContent = 'جارٍ الحذف...'; }
+
+      try {
+        // أنهِ أي حفظ سابق مجدول أولاً حتى لا يعيد كتابة سجل العميل أثناء الحذف.
+        if (firestoreSaveTimer) {
+          clearTimeout(firestoreSaveTimer);
+          firestoreSaveTimer = null;
+          const pending = firestoreSaveWaiters.splice(0);
+          if (pending.length) {
+            const snapshot = firestoreSafeObject({
+              company: state.company || {},
+              ...Object.fromEntries(FIRESTORE_ARRAYS.map(name => [name, Array.isArray(state[name]) ? state[name] : []]))
+            });
+            firestoreSaveQueue = firestoreSaveQueue.catch(() => false).then(() => persistStateToFirestore(snapshot));
+            const ok = await firestoreSaveQueue.then(() => true).catch(() => false);
+            pending.forEach(done => done(ok));
+            if (!ok) throw new Error('تعذر إكمال عمليات الحفظ السابقة قبل الحذف.');
+          }
+        }
+        await firestoreSaveQueue.catch(() => false);
+
+        // احذف المستند المحدد مباشرةً؛ writeFirestoreCollection لا يحذف السجلات تلقائياً عمداً.
+        const customerRef = getFirestoreRootRef().collection('customers').doc(docId);
+        await customerRef.delete();
+        const verifySnapshot = await customerRef.get();
+        if (verifySnapshot.exists) throw new Error('أرسل Firebase طلب الحذف لكن المستند ما زال موجوداً.');
+
+        state.customers = previousCustomers.filter(item => String(item.id) !== String(customerId));
+        if (firestoreSyncedCollections.customers) delete firestoreSyncedCollections.customers[docId];
+        const saved = await saveData();
+        if (!saved) throw new Error('تم حذف سجل العميل من Firestore، لكن تعذرت مزامنة بقية البيانات.');
+
+        renderAdminView();
+        renderCustomerAccountsPanel('admin');
+        alert('تم حذف سجل العميل/الماركت من النظام والسحابة بنجاح.');
+      } catch (error) {
+        console.error('Customer deletion failed:', error);
+        // إذا لم يكتمل الحذف، أعد السجل إلى الواجهة المحلية.
+        const customerStillInCloud = await getFirestoreRootRef().collection('customers').doc(docId).get().then(snap => snap.exists).catch(() => null);
+        if (customerStillInCloud !== false) {
+          state.customers = previousCustomers;
+          saveLocalBackup();
+        } else {
+          // الحذف السحابي تم؛ لا نعيد العميل محلياً حتى لا يظهر وكأنه لم يُحذف.
+          state.customers = previousCustomers.filter(item => String(item.id) !== String(customerId));
+          saveLocalBackup();
+        }
+        renderAdminView();
+        renderCustomerAccountsPanel('admin');
+        alert('تعذر إكمال حذف العميل بشكل مؤكد: ' + (error.message || error) +
+          (customerStillInCloud === false ? '\nتم تأكيد حذف السجل من السحابة، لكن تعذرت مزامنة بقية البيانات.' : '\nلم يتم عرض رسالة نجاح. تحقق من اتصال الإنترنت وصلاحيات Firestore ثم أعد المحاولة.'));
+      } finally {
+        if (deleteButton) { deleteButton.disabled = false; deleteButton.textContent = 'حذف العميل/الماركت'; }
+      }
     }
 
     function canEditInvoice(order) {
@@ -6991,6 +7071,95 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
     }
 
     // أدوات تكبير وتصغير مستقلة عن اختيار نوع الحساب.
+    // زر رجوع عائم: يرجع خطوة واحدة في سجل التنقل الداخلي، ويمكن سحبه لأي مكان.
+    function goBackOneStep() {
+      const notification = document.getElementById('notificationFullScreen');
+      if (notification && notification.classList.contains('show')) {
+        closeNotificationFullScreen(false);
+        return;
+      }
+      const recordEditor = document.getElementById('recordEditorModal');
+      if (recordEditor) { closeRecordEditor(); return; }
+      const visibleModal = Array.from(document.querySelectorAll('.modal')).find(el => !el.classList.contains('hidden') && getComputedStyle(el).display !== 'none');
+      if (visibleModal) {
+        visibleModal.classList.add('hidden');
+        return;
+      }
+      if (window.history && window.history.state && window.history.state.appNavigation) {
+        window.history.back();
+        return;
+      }
+      // إذا لم توجد خطوة داخلية سابقة، أعد المستخدم إلى لوحة الترحيب بدلاً من الخروج من النظام.
+      const dashboard = document.querySelector('.view-section:not(.hidden)');
+      if (dashboard) {
+        dashboard.querySelectorAll(':scope > .nav-panel-item').forEach(panel => panel.classList.add('nav-panel-hidden'));
+        const welcome = document.getElementById('welcomePanel');
+        if (welcome) welcome.classList.remove('hidden');
+        const search = document.getElementById('searchSectionCard');
+        if (search) search.classList.add('nav-panel-hidden');
+        document.querySelectorAll('#navSidebarList li').forEach(li => li.classList.remove('active'));
+        const title = document.getElementById('pageTitle');
+        if (title) title.textContent = 'الرئيسية';
+        closeSidebar();
+        window.scrollTo({top:0,behavior:'smooth'});
+      }
+    }
+
+    function installDraggableFloatingBackButton() {
+      const button = document.getElementById('floatingBackButton');
+      if (!button || button.dataset.ready === '1') return;
+      button.dataset.ready = '1';
+      try {
+        const saved = JSON.parse(localStorage.getItem('salesFloatingBackPosition') || 'null');
+        if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+          button.style.left = `${Math.max(0,Math.min(saved.left,window.innerWidth-button.offsetWidth))}px`;
+          button.style.top = `${Math.max(0,Math.min(saved.top,window.innerHeight-button.offsetHeight))}px`;
+          button.style.right = 'auto'; button.style.bottom = 'auto';
+        }
+      } catch (_) {}
+      let drag = null;
+      button.addEventListener('pointerdown', event => {
+        if (event.button !== undefined && event.button !== 0) return;
+        const rect = button.getBoundingClientRect();
+        drag = {id:event.pointerId,startX:event.clientX,startY:event.clientY,left:rect.left,top:rect.top,moved:false};
+        try { button.setPointerCapture(event.pointerId); } catch (_) {}
+        event.preventDefault();
+      });
+      button.addEventListener('pointermove', event => {
+        if (!drag || drag.id !== event.pointerId) return;
+        const dx=event.clientX-drag.startX, dy=event.clientY-drag.startY;
+        if (Math.abs(dx)+Math.abs(dy)>5) drag.moved=true;
+        if (!drag.moved) return;
+        const left=Math.max(0,Math.min(window.innerWidth-button.offsetWidth,drag.left+dx));
+        const top=Math.max(0,Math.min(window.innerHeight-button.offsetHeight,drag.top+dy));
+        button.style.left=`${left}px`; button.style.top=`${top}px`;
+        button.style.right='auto'; button.style.bottom='auto';
+      });
+      const finish = event => {
+        if (!drag || (event && event.pointerId !== undefined && event.pointerId !== drag.id)) return;
+        const moved=drag.moved; drag=null;
+        if (moved) {
+          const rect=button.getBoundingClientRect();
+          try { localStorage.setItem('salesFloatingBackPosition',JSON.stringify({left:Math.round(rect.left),top:Math.round(rect.top)})); } catch (_) {}
+          button.dataset.dragged='1';
+          setTimeout(()=>{button.dataset.dragged='0';},80);
+        }
+      };
+      button.addEventListener('pointerup',finish);
+      button.addEventListener('pointercancel',finish);
+      button.addEventListener('click',event=>{
+        if (button.dataset.dragged==='1') { event.preventDefault(); return; }
+        goBackOneStep();
+      });
+      window.addEventListener('resize',()=>{
+        const rect=button.getBoundingClientRect();
+        const left=Math.max(0,Math.min(rect.left,window.innerWidth-button.offsetWidth));
+        const top=Math.max(0,Math.min(rect.top,window.innerHeight-button.offsetHeight));
+        button.style.left=`${left}px`; button.style.top=`${top}px`;
+        button.style.right='auto'; button.style.bottom='auto';
+      });
+    }
+
     let systemZoomLevel = 1;
     function applySystemZoom() {
       document.documentElement.style.zoom = String(systemZoomLevel);
@@ -7079,6 +7248,7 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       }
       switchRoleTab(loginForm?.dataset.selectedRole || 'admin', document.querySelector('.role-selector .btn-role[data-role="admin"]'));
       installDraggableZoomTools();
+      installDraggableFloatingBackButton();
       applySystemZoom();
       applySystemBranding();
       updateCloudSyncBadge('🔒 جارٍ التحقق من جلسة الدخول…', '#94a3b8');
