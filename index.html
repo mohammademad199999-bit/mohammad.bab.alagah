@@ -1009,6 +1009,55 @@ html, body, #appScreen, .app-container, .main-content, .view-section { -webkit-o
     @media(max-width:620px){.editor-modal{padding:5px;align-items:flex-start}.editor-panel{max-height:calc(100dvh - 10px);border-radius:14px}.editor-head{padding:14px 16px}.editor-body{padding:16px}.editor-grid{grid-template-columns:1fr;gap:10px}.editor-field.full{grid-column:auto}.flavor-editor-row{grid-template-columns:minmax(0,1fr) 100px 38px;gap:6px}.editor-actions{padding:12px 16px}.editor-actions button{flex:1;min-width:0}}
 
 </style>
+
+<style id="desktop-full-width-readability-fix">
+/* تحسين استغلال عرض الكمبيوتر ووضوح النصوص دون المساس بمنطق النظام */
+@media (min-width: 901px) {
+  html, body, #appScreen, .app-container { width:100%; max-width:100%; }
+  #appScreen .main-content {
+    width:auto !important; max-width:none !important; min-width:0 !important;
+    padding:26px clamp(18px, 2.2vw, 38px) 46px !important;
+  }
+  #appScreen .main-content > *,
+  #appScreen .main-content .view-section,
+  #appScreen .main-content .view-section > *,
+  #appScreen .main-content > .card {
+    max-width:none; min-width:0;
+  }
+  #appScreen .view-section { width:100%; }
+  #appScreen .card,
+  #appScreen .main-content > .card,
+  #appScreen .view-section > .card {
+    width:100%; box-sizing:border-box;
+  }
+  #appScreen .data-table {
+    width:100% !important; max-width:100% !important;
+    table-layout:auto; white-space:normal !important;
+    border-collapse:separate; border-spacing:0;
+  }
+  #appScreen .data-table th,
+  #appScreen .data-table td {
+    font-size:clamp(14px, .92vw, 16px);
+    line-height:1.65; padding:12px 10px;
+    white-space:normal !important; overflow-wrap:anywhere;
+    vertical-align:middle;
+  }
+  #appScreen .main-content p,
+  #appScreen .main-content label,
+  #appScreen .main-content .muted-note {
+    line-height:1.7;
+  }
+  #appScreen .main-content h2 { font-size:clamp(1.25rem, 1.45vw, 1.65rem); }
+  #appScreen .main-content h3 { font-size:clamp(1.05rem, 1.15vw, 1.3rem); }
+  #appScreen .table-responsive,
+  #appScreen .horizontal-scroll,
+  #appScreen .wide-table-scroll,
+  #appScreen .staff-profile-table-scroll {
+    width:100%; max-width:100%;
+  }
+}
+</style>
+
 </head>
 <body>
   <div class="screen-zoom-tools" id="screenZoomTools" aria-label="تكبير وتصغير واجهة النظام">
