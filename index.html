@@ -245,6 +245,19 @@
       .invoice-actions-mobile button { flex:1 1 100%; width:100%; }
       .screen-zoom-tools { left:8px; bottom:calc(10px + env(safe-area-inset-bottom)); }
     }
+    /* تحسين عرض النصوص الطويلة والسحب داخل الحقول والجداول */
+    .app-container, .main-content, .view-section { overscroll-behavior-x:auto; }
+    .main-content, .view-section { scrollbar-gutter:stable; }
+    .card, .order-card, .nav-panel-item, .staff-user-meta, .notif-item,
+    .data-table td, .data-table th, .invoice-paper, .customer-row,
+    .product-card, .form-group, label { overflow-wrap:anywhere; }
+    .table-responsive, .horizontal-scroll, .wide-table-scroll, .data-table,
+    .invoice-table-wrap, .statement-table-wrap { touch-action:pan-x pan-y; }
+    @media(max-width:600px){
+      .main-content { padding-left:8px!important; padding-right:8px!important; }
+      .view-section { max-width:100%; }
+      .data-table { -webkit-overflow-scrolling:touch; }
+    }
     @media print {
       html, body { width:100%!important; height:auto!important; min-height:0!important; margin:0!important; padding:0!important; overflow:visible!important; background:#fff!important; }
       body * { visibility:hidden; }
@@ -3550,6 +3563,34 @@ try {
           window.history.pushState(guardState, '', window.location.href);
         } catch (e) {}
       });
+    })();
+
+    // إيماءة رجوع من حافتي الهاتف: اسحب للداخل من أقصى اليمين أو اليسار.
+    (function installEdgeBackSwipe(){
+      if (window.__edgeBackSwipeInstalled) return;
+      window.__edgeBackSwipeInstalled = true;
+      let start = null;
+      const edge = 26, threshold = 72, verticalLimit = 58;
+      document.addEventListener('touchstart', e => {
+        if (!e.touches || e.touches.length !== 1) { start = null; return; }
+        const t = e.touches[0];
+        const target = e.target;
+        if (target && target.closest && target.closest('input,textarea,select,[contenteditable="true"],.zoom-drag-handle')) { start = null; return; }
+        const fromLeft = t.clientX <= edge;
+        const fromRight = t.clientX >= window.innerWidth - edge;
+        start = (fromLeft || fromRight) ? {x:t.clientX,y:t.clientY,edge:fromLeft?'left':'right',time:Date.now()} : null;
+      }, {passive:true});
+      document.addEventListener('touchend', e => {
+        if (!start || !e.changedTouches || !e.changedTouches.length) { start=null; return; }
+        const t=e.changedTouches[0], dx=t.clientX-start.x, dy=t.clientY-start.y;
+        const valid = Math.abs(dx)>=threshold && Math.abs(dy)<=verticalLimit &&
+          ((start.edge==='left' && dx>0) || (start.edge==='right' && dx<0)) && Date.now()-start.time<900;
+        start=null;
+        if (!valid) return;
+        if (typeof goBackOneStep==='function') goBackOneStep();
+        else if (window.history && window.history.length>1) window.history.back();
+      }, {passive:true});
+      document.addEventListener('touchcancel',()=>{start=null;},{passive:true});
     })();
 
     function showWorkspacePanel(panel, title, button, dashboard) {
@@ -7171,7 +7212,11 @@ try {
 
     let systemZoomLevel = 1;
     function applySystemZoom() {
-      document.documentElement.style.zoom = String(systemZoomLevel);
+      const zoomTarget = document.getElementById('appScreen');
+      if (zoomTarget) {
+        zoomTarget.style.zoom = String(systemZoomLevel);
+        zoomTarget.style.width = systemZoomLevel < 1 ? `${100 / systemZoomLevel}%` : '100%';
+      }
       const label = document.getElementById('systemZoomLabel');
       if (label) label.textContent = `${Math.round(systemZoomLevel * 100)}%`;
       try { localStorage.setItem('salesSystemZoom', String(systemZoomLevel)); } catch (_) {}
