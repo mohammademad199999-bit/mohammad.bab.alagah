@@ -3412,24 +3412,8 @@ try {
       app.classList.toggle('sidebar-closed',mobile);
       document.getElementById('menuToggleBtn').setAttribute('aria-expanded',String(!mobile));
     }
-    (function enableSidebarSwipe(){
-      let sx=null,sy=null;
-      document.addEventListener('touchstart',e=>{if(e.touches&&e.touches.length){sx=e.touches[0].clientX;sy=e.touches[0].clientY;}},{passive:true});
-      document.addEventListener('touchend',e=>{
-        if(sx===null||!e.changedTouches||!e.changedTouches.length)return;
-        const dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;
-        const app=document.getElementById('appScreen');
-        if(Math.abs(dx)>75&&Math.abs(dy)<65){
-          const open=app.classList.contains('sidebar-open');
-          if(open&&dx>0)closeSidebar();
-          else if(!open&&dx<0&&sx>window.innerWidth-35){
-            app.classList.add('sidebar-open');app.classList.remove('sidebar-closed');
-            document.getElementById('menuToggleBtn').setAttribute('aria-expanded','true');
-          }
-        }
-        sx=sy=null;
-      },{passive:true});
-    })();
+    // تم تعطيل السحب الأفقي لفتح/إغلاق القائمة؛ التحكم من زر ☰ فقط.
+    (function enableSidebarSwipe(){ /* intentionally disabled */ })();
 
     function setupDashboardView() {
       const user = state.currentUser;
@@ -7239,6 +7223,240 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
       const role = button.dataset.role || (button.getAttribute('onclick') || '').match(/switchRoleTab\('([^']+)'/)?.[1];
       if (role) switchRoleTab(role, button);
     }, true);
+
+
+    /* ===== إضافات الإدارة الذكية: البحث والسجلات والديون ===== */
+    (function installBusinessEnhancements(){
+      const style = document.createElement('style');
+      style.textContent = `
+        .sidebar{transition:none!important;will-change:auto!important}
+        .sidebar nav ul li button.nav-tab-btn,.menu-toggle-btn{transform:none!important}
+        .smart-search-box{display:flex;gap:8px;align-items:center;margin:10px 0 14px}
+        .smart-search-box input{flex:1;min-width:0;padding:11px 13px;border:1px solid #cbd5e1;border-radius:10px;background:#fff}
+        .enhancement-panel{border:1px solid #dbe7f1!important;background:#fff!important}
+        .enhancement-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:12px 0}
+        .enhancement-grid label{display:block;font-weight:700;font-size:.82rem;margin-bottom:5px}
+        .enhancement-grid input,.enhancement-grid select,.enhancement-grid textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:9px;background:#fff}
+        .debt-summary-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+        .debt-summary-cards>div{padding:13px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fbff}
+        .debt-summary-cards small{display:block;color:#64748b}.debt-summary-cards strong{font-size:1.05rem;color:#173451}
+        .debt-market-item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px;border:1px solid #e5ebf2;border-radius:10px;margin:7px 0;background:#fff}
+        .debt-market-item small{display:block;color:#64748b}
+        @media(max-width:600px){.enhancement-grid{grid-template-columns:1fr}.debt-market-item{align-items:flex-start;flex-direction:column}}
+      `;
+      document.head.appendChild(style);
+    })();
+
+    function ensureAdminEnhancementPanels(){
+      const dash=document.getElementById('adminDashboard');
+      if(!dash || document.getElementById('adminDebtManagementPanel')) return;
+      const markets=document.createElement('section');
+      markets.id='adminAllMarketsPanel'; markets.className='card enhancement-panel';
+      markets.innerHTML=`<h3>🏪 دليل جميع الماركتات والزبائن</h3>
+        <p class="muted-note">قائمة موحدة بكل الماركتات التي أضافها المندوبون، مع اسم صاحب الإضافة وعدد السجلات.</p>
+        <div class="smart-search-box"><input id="adminMarketSearch" type="search" placeholder="ابحث باسم الماركت أو الزبون أو الهاتف..." oninput="renderAdminMarketsDirectory()"></div>
+        <div id="adminMarketsStats" class="debt-summary-cards"></div><div id="adminMarketsDirectory"></div>`;
+      dash.appendChild(markets);
+
+      const add=document.createElement('section');
+      add.id='adminAddCustomerPanel'; add.className='card enhancement-panel';
+      add.innerHTML=`<h3>👤 إضافة زبون جديد (المدير)</h3>
+        <form onsubmit="adminSaveCustomer(event)">
+          <div class="enhancement-grid">
+            <div><label>اسم الزبون</label><input id="adminCustName" required></div>
+            <div><label>اسم الماركت / المحل</label><input id="adminCustStore" required></div>
+            <div><label>رقم الهاتف</label><input id="adminCustPhone" placeholder="+964..."></div>
+            <div><label>العنوان</label><input id="adminCustAddress"></div>
+            <div><label>إحداثيات GPS (اختياري)</label><input id="adminCustGps" placeholder="36.34,43.13"></div>
+          </div><button class="btn-success" type="submit">حفظ الزبون</button>
+        </form>`;
+      dash.appendChild(add);
+
+      const debts=document.createElement('section');
+      debts.id='adminDebtManagementPanel'; debts.className='card enhancement-panel';
+      debts.innerHTML=`<h3>💰 إدارة الديون العامة للمدير</h3>
+        <p class="muted-note">إضافة دين يدوي على الماركت، وربطه بالمندوب المسؤول حتى يظهر في كشف العميل وسلة المشتريات لديه. السداد الجزئي أو التصفير يصدر سند قبض فوراً.</p>
+        <form onsubmit="adminCreateCustomerDebt(event)">
+          <div class="enhancement-grid">
+            <div><label>الماركت / العميل</label><select id="adminDebtCustomer" required><option value="">اختر الماركت...</option></select></div>
+            <div><label>المندوب المسؤول</label><select id="adminDebtDelegate" required><option value="">اختر المندوب...</option></select></div>
+            <div><label>مبلغ الدين (د.ع)</label><input id="adminDebtAmount" type="number" min="1" step="1" required></div>
+            <div><label>بيان الدين</label><input id="adminDebtNote" placeholder="سبب الدين أو تفاصيله" required></div>
+          </div><button class="btn-primary" type="submit">➕ تسجيل الدين</button>
+        </form>
+        <div id="adminDebtSummary" class="debt-summary-cards"></div>
+        <div class="smart-search-box"><input id="adminDebtSearch" type="search" placeholder="بحث باسم العميل أو المندوب..." oninput="renderAdminDebtManagement()"></div>
+        <div id="adminDebtList"></div>`;
+      dash.appendChild(debts);
+
+      const receiptCard=Array.from(dash.querySelectorAll('.card')).find(c=>c.querySelector('#adminReceiptsTableContainer'));
+      if(receiptCard && !document.getElementById('adminReceiptSmartSearch')){
+        const search=document.createElement('div'); search.className='smart-search-box';
+        search.innerHTML='<input id="adminReceiptSmartSearch" type="search" placeholder="بحث ذكي باسم العميل أو الماركت أو رقم السند أو المندوب..." oninput="filterAdminReceiptRows()">';
+        receiptCard.insertBefore(search,document.getElementById('adminReceiptsSummaryBox'));
+      }
+    }
+
+    function adminSaveCustomer(event){
+      event.preventDefault();
+      if(!state.currentUser || state.currentUser.role!=='admin') return alert('هذه العملية للمدير فقط.');
+      const name=document.getElementById('adminCustName').value.trim();
+      const storeName=document.getElementById('adminCustStore').value.trim();
+      if(!name || !storeName) return alert('أدخل اسم الزبون واسم الماركت.');
+      const phone=document.getElementById('adminCustPhone').value.trim();
+      const duplicate=(state.customers||[]).some(c=>String(c.storeName||'').trim().toLocaleLowerCase('ar')===storeName.toLocaleLowerCase('ar') && String(c.name||'').trim().toLocaleLowerCase('ar')===name.toLocaleLowerCase('ar'));
+      if(duplicate && !confirm('يوجد زبون بالاسم والماركت نفسيهما. هل تريد إضافته على أي حال؟')) return;
+      state.customers.push({id:Date.now(),name,storeName,phone,address:document.getElementById('adminCustAddress').value.trim(),gps:document.getElementById('adminCustGps').value.trim(),createdById:state.currentUser.id,createdByName:state.currentUser.name,createdByRole:'admin'});
+      Promise.resolve(saveData()).then(ok=>{alert(ok?'تم حفظ الزبون ومزامنته مع السحابة.':'أضيف الزبون محلياً لكن لم يتأكد الحفظ السحابي.');event.target.reset();renderAdminMarketsDirectory();refreshEnhancementSelects();});
+    }
+
+    function refreshEnhancementSelects(){
+      const cust=document.getElementById('adminDebtCustomer');
+      if(cust){const old=cust.value;cust.innerHTML='<option value="">اختر الماركت...</option>'+(state.customers||[]).map(c=>`<option value="${c.id}">${escapeStaffText(c.storeName||c.name)} — ${escapeStaffText(c.name)}</option>`).join('');cust.value=old;}
+      const del=document.getElementById('adminDebtDelegate');
+      if(del){const old=del.value;del.innerHTML='<option value="">اختر المندوب...</option>'+(state.users||[]).filter(u=>u.role==='delegate').map(u=>`<option value="${u.id}">${escapeStaffText(u.name)}</option>`).join('');del.value=old;}
+    }
+
+    function renderAdminMarketsDirectory(){
+      const box=document.getElementById('adminMarketsDirectory'); if(!box)return;
+      const q=String(document.getElementById('adminMarketSearch')?.value||'').trim().toLocaleLowerCase('ar');
+      const all=state.customers||[];
+      const list=all.filter(c=>[c.name,c.storeName,c.phone,c.createdByName].some(v=>String(v||'').toLocaleLowerCase('ar').includes(q)));
+      const uniqueMarkets=new Set(all.map(c=>String(c.storeName||c.name).trim().toLocaleLowerCase('ar')));
+      const stats=document.getElementById('adminMarketsStats');
+      if(stats)stats.innerHTML=`<div><small>إجمالي سجلات الزبائن</small><strong>${all.length}</strong></div><div><small>عدد الماركتات</small><strong>${uniqueMarkets.size}</strong></div><div><small>المضافون بواسطة المندوبين</small><strong>${all.filter(c=>c.createdByRole==='delegate').length}</strong></div>`;
+      box.innerHTML=list.length?list.map(c=>`<div class="debt-market-item"><div><strong>${escapeStaffText(c.storeName||c.name)}</strong><small>${escapeStaffText(c.name)} · ${escapeStaffText(c.phone||'بدون هاتف')} · أضيف بواسطة: ${escapeStaffText(c.createdByName||'غير محدد')}</small></div><button class="btn-secondary" type="button" onclick="openAdminCustomerLedger('${String(c.id).replace(/'/g,'')}')">فتح الحساب</button></div>`).join(''):'<p class="muted-note">لا توجد نتائج مطابقة.</p>';
+    }
+
+    function openAdminCustomerLedger(customerId){
+      const sel=document.getElementById('adminCustomerLedgerSelect');
+      if(!sel)return alert('دفتر حسابات الزبائن غير متاح في هذه الصفحة.');
+      sel.value=String(customerId); sel.dispatchEvent(new Event('change',{bubbles:true}));
+      const panel=document.getElementById('adminCustomerAccountsPanel');
+      if(panel){panel.classList.remove('nav-panel-hidden');document.getElementById('welcomePanel')?.classList.add('hidden');document.getElementById('pageTitle').textContent='ديون وحسابات الزبائن';}
+      renderCustomerAccountsPanel('admin');
+    }
+
+    function getCustomerTotalBalance(customer){
+      try{return Number(customerLedgerData(customer).balance||0);}catch(_){return 0;}
+    }
+
+    function adminCreateCustomerDebt(event){
+      event.preventDefault();
+      if(!state.currentUser || state.currentUser.role!=='admin')return alert('إضافة الديون متاحة للمدير فقط.');
+      const customer=(state.customers||[]).find(c=>String(c.id)===String(document.getElementById('adminDebtCustomer').value));
+      const delegate=(state.users||[]).find(u=>String(u.id)===String(document.getElementById('adminDebtDelegate').value) && u.role==='delegate');
+      const amount=Number(document.getElementById('adminDebtAmount').value);
+      const note=document.getElementById('adminDebtNote').value.trim();
+      if(!customer||!delegate||!Number.isFinite(amount)||amount<=0||!note)return alert('اختر العميل والمندوب وأدخل مبلغاً وبياناً صحيحاً.');
+      const now=new Date();
+      if(!Array.isArray(state.customerAccountAdjustments))state.customerAccountAdjustments=[];
+      state.customerAccountAdjustments.push({id:Date.now(),customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,direction:'debit',amount,notes:note,rawDate:now.toISOString().slice(0,10),createdAt:now.toLocaleString('ar-IQ'),createdById:state.currentUser.id,createdByName:state.currentUser.name,sourceDelegateId:delegate.id,sourceDelegateName:delegate.name,debtOrigin:'admin'});
+      pushNotification('delegate',`دين جديد على ${customer.storeName||customer.name}`,`أضاف المدير ديناً بقيمة ${amount.toLocaleString('en-US')} د.ع للعميل ${customer.name}. البيان: ${note}`,delegate.id);
+      Promise.resolve(saveData()).then(ok=>{document.getElementById('adminDebtAmount').value='';document.getElementById('adminDebtNote').value='';renderAdminDebtManagement();renderCustomerAccountsPanel('admin');alert(ok?'تم تسجيل الدين ومزامنته، وسيظهر في حساب العميل.':'تم تسجيل الدين محلياً لكن تعذر تأكيد المزامنة.');});
+    }
+
+    function renderAdminDebtManagement(){
+      const box=document.getElementById('adminDebtList');if(!box)return;
+      refreshEnhancementSelects();
+      const customers=state.customers||[], users=state.users||[];
+      const debts=customers.map(c=>({customer:c,balance:getCustomerTotalBalance(c)})).filter(x=>x.balance>0);
+      const total=debts.reduce((a,x)=>a+x.balance,0);
+      const delegateTotals=(users.filter(u=>u.role==='delegate')).map(u=>{
+        const invoiceDebt=(state.orders||[]).filter(o=>String(o.delegateId)===String(u.id)).reduce((a,o)=>a+customerInvoiceRemaining(o),0);
+        const adjustments=(state.customerAccountAdjustments||[]).filter(x=>String(x.sourceDelegateId)===String(u.id)).reduce((a,x)=>a+(x.direction==='debit'?1:-1)*Number(x.amount||0),0);
+        const receipts=(state.receipts||[]).filter(r=>String(r.issuerId)===String(u.id) || (String(r.issuerRole)==='admin' && (state.customerAccountAdjustments||[]).some(adj=>String(adj.customerId)===String(r.customerId)&&String(adj.sourceDelegateId)===String(u.id)))).reduce((a,r)=>a+Number(r.amount||0),0);
+        return {user:u,balance:Math.max(0,invoiceDebt+adjustments-receipts)};
+      });
+      const summary=document.getElementById('adminDebtSummary');
+      if(summary)summary.innerHTML=`<div><small>إجمالي الديون المفتوحة</small><strong>${total.toLocaleString('en-US')} د.ع</strong></div><div><small>عدد العملاء المدينين</small><strong>${debts.length}</strong></div><div><small>ديون المندوبين (حسب فواتيرهم وسنداتهم)</small><strong>${delegateTotals.reduce((a,x)=>a+x.balance,0).toLocaleString('en-US')} د.ع</strong></div>`;
+      const q=String(document.getElementById('adminDebtSearch')?.value||'').toLocaleLowerCase('ar');
+      const filtered=debts.filter(x=>[x.customer.name,x.customer.storeName,x.customer.createdByName].some(v=>String(v||'').toLocaleLowerCase('ar').includes(q)));
+      const groups=delegateTotals.map(x=>`<div class="debt-market-item"><div><strong>👨‍💼 ${escapeStaffText(x.user.name)}</strong><small>إجمالي الرصيد المحسوب على فواتيره وسنداته</small></div><strong>${x.balance.toLocaleString('en-US')} د.ع</strong></div>`).join('');
+      box.innerHTML=`<h4>إجمالي كل مندوب</h4>${groups}<h4 style="margin-top:16px">ديون العملاء المفتوحة</h4>`+(filtered.length?filtered.map(x=>`<div class="debt-market-item"><div><strong>${escapeStaffText(x.customer.storeName||x.customer.name)}</strong><small>${escapeStaffText(x.customer.name)} · ${escapeStaffText(x.customer.phone||'')} · أضيف بواسطة ${escapeStaffText(x.customer.createdByName||'غير محدد')}</small><strong style="color:#b45309">${x.balance.toLocaleString('en-US')} د.ع</strong></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-success" type="button" onclick="adminPayCustomerDebt('${String(x.customer.id).replace(/'/g,'')}','partial')">دفع جزء</button><button class="btn-primary" type="button" onclick="adminPayCustomerDebt('${String(x.customer.id).replace(/'/g,'')}','all')">تصفير الدين</button><button class="btn-secondary" type="button" onclick="openAdminCustomerLedger('${String(x.customer.id).replace(/'/g,'')}')">الكشف</button></div></div>`).join(''):'<p class="muted-note">لا توجد ديون مفتوحة مطابقة.</p>');
+    }
+
+    function adminPayCustomerDebt(customerId,mode){
+      if(!state.currentUser||state.currentUser.role!=='admin')return alert('السداد للمدير فقط.');
+      const customer=(state.customers||[]).find(c=>String(c.id)===String(customerId));if(!customer)return;
+      const balance=getCustomerTotalBalance(customer);if(balance<=0)return alert('لا يوجد دين مستحق لهذا العميل.');
+      const amount=mode==='all'?balance:Number(prompt(`الرصيد الحالي ${balance.toLocaleString()} د.ع. أدخل مبلغ الدفعة:`,String(balance)));
+      if(!Number.isFinite(amount)||amount<=0||amount>balance)return alert('مبلغ السداد غير صحيح أو أكبر من الدين.');
+      const now=new Date();
+      const receipt={id:Date.now(),issuerId:state.currentUser.id,issuerRole:'admin',customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,customerPhone:customer.phone||'',amount,notes:mode==='all'?'تصفير كامل الدين بواسطة المدير':'دفعة جزئية من الدين بواسطة المدير',delegateName:state.currentUser.name,date:now.toLocaleString('ar-IQ'),rawDate:now.toISOString().slice(0,10)};
+      if(!Array.isArray(state.receipts))state.receipts=[];
+      state.receipts.push(receipt);
+      const linkedDelegate=(state.customerAccountAdjustments||[]).slice().reverse().find(a=>String(a.customerId)===String(customer.id)&&a.sourceDelegateId);
+      const relatedOrder=(state.orders||[]).filter(o=>String(o.customerId)===String(customer.id)).sort((a,b)=>Number(b.id)-Number(a.id))[0];
+      const notifyDelegateId=linkedDelegate?.sourceDelegateId || relatedOrder?.delegateId || null;
+      pushNotification('delegate',`تسديد دين للعميل ${customer.storeName||customer.name}`,`تم استلام ${amount.toLocaleString()} د.ع من ${customer.name}. سند القبض #${receipt.id}`,notifyDelegateId);
+      Promise.resolve(saveData()).then(ok=>{renderAdminDebtManagement();renderAdminReceiptsView();openReceiptModal(receipt.id);if(!ok)alert('صدر السند محلياً لكن لم يتأكد الحفظ السحابي.');});
+    }
+
+    function filterAdminReceiptRows(){
+      const q=String(document.getElementById('adminReceiptSmartSearch')?.value||'').trim().toLocaleLowerCase('ar');
+      const table=document.querySelector('#adminReceiptsTableContainer table');if(!table)return;
+      let shown=0;
+      table.querySelectorAll('tbody tr').forEach(row=>{const match=row.textContent.toLocaleLowerCase('ar').includes(q);row.style.display=match?'':'none';if(match)shown++;});
+      let note=document.getElementById('adminReceiptSearchCount');
+      if(!note){note=document.createElement('small');note.id='adminReceiptSearchCount';table.parentElement.insertBefore(note,table);}
+      note.textContent=q?`نتائج البحث: ${shown}`:'';
+    }
+
+    function installEnhancementRefresh(){
+      ensureAdminEnhancementPanels();
+      refreshEnhancementSelects();
+      renderAdminMarketsDirectory();
+      renderAdminDebtManagement();
+      const original=window.renderAdminReceiptsView;
+      if(typeof original==='function' && !original.__smartSearchWrapped){
+        const wrapped=function(){original.apply(this,arguments);filterAdminReceiptRows();};
+        wrapped.__smartSearchWrapped=true;window.renderAdminReceiptsView=wrapped;
+      }
+    }
+
+    const __originalBuildRoleNavigationEnhancements=buildRoleNavigation;
+    buildRoleNavigation=function(role,dashboard){
+      if(role==='admin')ensureAdminEnhancementPanels();
+      __originalBuildRoleNavigationEnhancements(role,dashboard);
+      if(role==='admin')installEnhancementRefresh();
+      // لا نسمح بسحب القائمة جانبياً؛ فتحها وإغلاقها من زر ☰ فقط.
+    };
+
+    const __originalRemoveStaffAccount=removeStaffAccount;
+    removeStaffAccount=async function(id){
+      if(!state.currentUser||state.currentUser.role!=='admin')return alert('حذف الحساب متاح للمدير فقط.');
+      const user=(state.users||[]).find(u=>String(u.id)===String(id));if(!user)return alert('لم يتم العثور على المندوب.');
+      if(user.role==='admin')return alert('لا يمكن حذف حساب المدير.');
+      if(state.currentUser && String(state.currentUser.id)===String(id))return alert('لا يمكن حذف الحساب المستخدم حالياً.');
+      if(!confirm(`هل تريد حذف حساب ${user.name} نهائياً من قائمة النظام؟`))return;
+      const previous=state.users.slice();
+      state.users=state.users.filter(u=>String(u.id)!==String(id));
+      const ok=await saveData();
+      if(!ok){state.users=previous;alert('تعذر تأكيد الحذف في Firebase؛ تمت استعادة القائمة محلياً. تحقق من الاتصال والصلاحيات.');return;}
+      renderStaffAccounts();renderAdminDebtManagement();refreshEnhancementSelects();
+      alert(`تم حذف ${user.name} من قائمة الكادر وحفظ التغيير في السحابة. ملاحظة: حذف ملف المستخدم من Firebase Authentication يتطلب صلاحية خادم، ولا يتم من المتصفح.`);
+    };
+
+    const __originalAdminRender=renderAdminView;
+    renderAdminView=function(){__originalAdminRender.apply(this,arguments);if(document.getElementById('adminDebtManagementPanel')){installEnhancementRefresh();}};
+    document.addEventListener('DOMContentLoaded',()=>{setTimeout(installEnhancementRefresh,0);});
+
+    // إظهار رصيد الماركت المحدد في سلة المشتريات قبل إصدار الفاتورة.
+    function updateSelectedCustomerDebt(){
+      const select=document.getElementById('invoiceCustomerSelect');if(!select)return;
+      const id=select.value;let box=document.getElementById('cartSelectedCustomerDebt');
+      if(!box){box=document.createElement('div');box.id='cartSelectedCustomerDebt';box.style.cssText='margin:10px 0;padding:12px;border:1px solid #f3d08a;border-radius:10px;background:#fffbeb;color:#854d0e;font-weight:700';select.parentElement?.appendChild(box);}
+      const customer=(state.customers||[]).find(c=>String(c.id)===String(id));
+      if(!customer){box.textContent='اختر الماركت لعرض الديون المستحقة إن وجدت.';box.style.display='block';return;}
+      const balance=getCustomerTotalBalance(customer);
+      box.style.display=balance>0?'block':'none';
+      box.textContent=balance>0?`⚠️ على هذا الماركت دين مستحق: ${balance.toLocaleString('en-US')} د.ع — يرجى مراجعة كشف الحساب.`:'لا توجد ديون مستحقة على هذا الماركت.';
+    }
+    document.addEventListener('change',e=>{if(e.target?.id==='invoiceCustomerSelect')updateSelectedCustomerDebt();});
+    const __originalRenderCartItems=renderCartItemsTable;
+    renderCartItemsTable=function(){__originalRenderCartItems.apply(this,arguments);updateSelectedCustomerDebt();};
+
 
     window.onload = function() {
       // توحيد حالة تبويب الدخول مع النموذج عند أول فتح الصفحة.
