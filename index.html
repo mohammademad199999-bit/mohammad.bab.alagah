@@ -210,9 +210,13 @@
 
 
     /* تحسين العرض والسحب الأفقي على الهاتف */
-    html, body { max-width:100%; overflow-x:hidden; }
-    .app-container, .main-content, .view-section, .card, .order-card { min-width:0; }
-    .main-content { overflow-x:hidden; }
+    html, body { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
+    .app-container, .main-content, .view-section, .card, .order-card { min-width:0; touch-action:pan-x pan-y; }
+    .app-container { max-width:100vw; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+    .main-content { overflow-x:auto; overflow-y:visible; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+    .view-section { overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+    input, select, textarea, button { touch-action:manipulation; }
+    .table-responsive, .horizontal-scroll, .wide-table-scroll, .data-table { touch-action:pan-x pan-y; }
     .data-table { display:block; width:100%; max-width:100%; overflow-x:auto; overflow-y:hidden; white-space:nowrap; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; scrollbar-width:thin; }
     .data-table th, .data-table td { white-space:nowrap; }
     .horizontal-scroll, .table-responsive, .wide-table-scroll { max-width:100%; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
@@ -900,6 +904,18 @@ html,body,#app,.app-shell,.main-content,.view-section,.card,
     z-index:2;
   }
   .table-swipe-hint{display:block!important;direction:rtl;text-align:center;color:#64748b;font-size:12px;padding:7px}
+}
+
+
+/* سلاسة اللمس والتنقل الأفقي والعمودي في جميع أقسام النظام */
+html, body, #appScreen, .app-container, .main-content, .view-section { -webkit-overflow-scrolling:touch; }
+@media (max-width: 900px) {
+  .main-content, .view-section { overscroll-behavior-x:contain; }
+  .card, .enhancement-panel, .debt-market-item, .stats-grid { max-width:100%; }
+  .data-table { min-width:max-content; }
+  .table-responsive, .horizontal-scroll, .wide-table-scroll { width:100%; overflow-x:auto!important; overflow-y:auto; }
+  input, select, textarea { max-width:100%; min-height:42px; }
+  button, .btn-primary, .btn-secondary, .btn-success, .btn-danger { min-height:40px; }
 }
 
 </style>
@@ -1953,7 +1969,7 @@ const FIRESTORE_ROOT_DOCUMENT = 'app_data';
 const FIRESTORE_ARRAYS = [
   'users', 'products', 'customers', 'orders', 'returns',
   'receipts', 'emptyVisits', 'activities', 'notifications', 'staffSettlements',
-  'customerAccountAdjustments', 'commissionAdjustments', 'cartonCounterResets'
+  'customerAccountAdjustments', 'commissionAdjustments', 'cartonCounterResets', 'delegateCollectionResets'
 ];
 
 try {
@@ -2014,6 +2030,7 @@ try {
       customerAccountAdjustments: [],
       commissionAdjustments: [],
       cartonCounterResets: [],
+      delegateCollectionResets: [],
       staffSettlements: [],
       emptyVisits: [],
       activities: [],
@@ -6417,6 +6434,7 @@ try {
         id: Date.now(),
         issuerId: state.currentUser.id,
         issuerRole: state.currentUser.role,
+        sourceDelegateId: state.currentUser.role === 'delegate' ? state.currentUser.id : null,
         customerId: cust.id,
         customerName: `${cust.name} (${cust.storeName || 'بدون محل'})`,
         customerPhone: cust.phone,
@@ -7292,6 +7310,7 @@ try {
           </div><button class="btn-primary" type="submit">➕ تسجيل الدين</button>
         </form>
         <div id="adminDebtSummary" class="debt-summary-cards"></div>
+        <h4 style="margin:16px 0 8px">💵 المبالغ المستلمة من العملاء حسب المندوب</h4><p class="muted-note">التصفير للمدير فقط، ويُسجل كإعادة ضبط للعداد دون حذف سندات القبض أو الحركات السابقة.</p><div id="adminDelegateCollections"></div>
         <div class="smart-search-box"><input id="adminDebtSearch" type="search" placeholder="بحث باسم العميل أو المندوب..." oninput="renderAdminDebtManagement()"></div>
         <div id="adminDebtList"></div>`;
       dash.appendChild(debts);
@@ -7363,6 +7382,28 @@ try {
       Promise.resolve(saveData()).then(ok=>{document.getElementById('adminDebtAmount').value='';document.getElementById('adminDebtNote').value='';renderAdminDebtManagement();renderCustomerAccountsPanel('admin');alert(ok?'تم تسجيل الدين ومزامنته، وسيظهر في حساب العميل.':'تم تسجيل الدين محلياً لكن تعذر تأكيد المزامنة.');});
     }
 
+    function getDelegateCollectedAmount(delegateId){
+      const resets=Array.isArray(state.delegateCollectionResets)?state.delegateCollectionResets:[];
+      const latestReset=resets.filter(x=>String(x.delegateId)===String(delegateId)).sort((a,b)=>Number(b.cutoffReceiptId||0)-Number(a.cutoffReceiptId||0))[0];
+      const cutoff=Number(latestReset?.cutoffReceiptId||0);
+      return (state.receipts||[]).filter(r=>{
+        const belongs=String(r.sourceDelegateId||'')===String(delegateId) || (String(r.issuerRole)==='delegate' && String(r.issuerId)===String(delegateId));
+        return belongs && Number(r.id||0)>cutoff;
+      }).reduce((sum,r)=>sum+Number(r.amount||0),0);
+    }
+    function adminResetDelegateCollectedAmount(delegateId){
+      if(!state.currentUser||state.currentUser.role!=='admin')return alert('تصفير المبالغ المستلمة متاح للمدير فقط.');
+      const delegate=(state.users||[]).find(u=>String(u.id)===String(delegateId)&&u.role==='delegate');
+      if(!delegate)return alert('لم يتم العثور على المندوب.');
+      const amount=getDelegateCollectedAmount(delegateId);
+      if(amount<=0)return alert('لا توجد مبالغ مستلمة لتصفيرها.');
+      if(!confirm(`تأكيد تصفير عداد المبالغ المستلمة للمندوب ${delegate.name}؟\nالمبلغ الحالي: ${amount.toLocaleString('en-US')} د.ع\nلن تُحذف السندات أو الحركات السابقة.`))return;
+      const cutoff=(state.receipts||[]).filter(r=>String(r.sourceDelegateId||'')===String(delegateId)||(String(r.issuerRole)==='delegate'&&String(r.issuerId)===String(delegateId))).reduce((m,r)=>Math.max(m,Number(r.id||0)),0);
+      if(!Array.isArray(state.delegateCollectionResets))state.delegateCollectionResets=[];
+      state.delegateCollectionResets.push({id:Date.now(),delegateId:String(delegateId),delegateName:delegate.name,cutoffReceiptId:cutoff,amountReset:amount,resetAt:new Date().toISOString(),resetById:state.currentUser.id,resetByName:state.currentUser.name});
+      Promise.resolve(saveData()).then(ok=>{renderAdminDebtManagement();if(!ok)alert('تم تصفير العداد محلياً لكن لم يتأكد الحفظ السحابي.');});
+    }
+
     function renderAdminDebtManagement(){
       const box=document.getElementById('adminDebtList');if(!box)return;
       refreshEnhancementSelects();
@@ -7375,6 +7416,8 @@ try {
         const receipts=(state.receipts||[]).filter(r=>String(r.issuerId)===String(u.id) || (String(r.issuerRole)==='admin' && (state.customerAccountAdjustments||[]).some(adj=>String(adj.customerId)===String(r.customerId)&&String(adj.sourceDelegateId)===String(u.id)))).reduce((a,r)=>a+Number(r.amount||0),0);
         return {user:u,balance:Math.max(0,invoiceDebt+adjustments-receipts)};
       });
+      const collectionsBox=document.getElementById('adminDelegateCollections');
+      if(collectionsBox)collectionsBox.innerHTML=delegateTotals.map(x=>{const collected=getDelegateCollectedAmount(x.user.id);return `<div class="debt-market-item"><div><strong>👨‍💼 ${escapeStaffText(x.user.name)}</strong><small>المبالغ التي استلمها من العملاء بعد آخر تصفير</small></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong style="color:#047857">${collected.toLocaleString('en-US')} د.ع</strong><button type="button" class="btn-danger" onclick="adminResetDelegateCollectedAmount('${String(x.user.id).replace(/'/g,'')}')" ${collected<=0?'disabled':''}>تصفير المبلغ</button></div></div>`}).join('')||'<p class="muted-note">لا يوجد مندوبون.</p>';
       const summary=document.getElementById('adminDebtSummary');
       if(summary)summary.innerHTML=`<div><small>إجمالي الديون المفتوحة</small><strong>${total.toLocaleString('en-US')} د.ع</strong></div><div><small>عدد العملاء المدينين</small><strong>${debts.length}</strong></div><div><small>ديون المندوبين (حسب فواتيرهم وسنداتهم)</small><strong>${delegateTotals.reduce((a,x)=>a+x.balance,0).toLocaleString('en-US')} د.ع</strong></div>`;
       const q=String(document.getElementById('adminDebtSearch')?.value||'').toLocaleLowerCase('ar');
@@ -7390,12 +7433,13 @@ try {
       const amount=mode==='all'?balance:Number(prompt(`الرصيد الحالي ${balance.toLocaleString()} د.ع. أدخل مبلغ الدفعة:`,String(balance)));
       if(!Number.isFinite(amount)||amount<=0||amount>balance)return alert('مبلغ السداد غير صحيح أو أكبر من الدين.');
       const now=new Date();
-      const receipt={id:Date.now(),issuerId:state.currentUser.id,issuerRole:'admin',customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,customerPhone:customer.phone||'',amount,notes:mode==='all'?'سند تسديد كامل للدين بواسطة المدير':'سند تسديد دفعة جزئية من الدين بواسطة المدير',delegateName:state.currentUser.name,date:now.toLocaleString('ar-IQ'),rawDate:now.toISOString().slice(0,10),paymentForDebt:true,debtPaymentMode:mode};
+      const receipt={id:Date.now(),issuerId:state.currentUser.id,issuerRole:'admin',sourceDelegateId:null,customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,customerPhone:customer.phone||'',amount,notes:mode==='all'?'سند تسديد كامل للدين بواسطة المدير':'سند تسديد دفعة جزئية من الدين بواسطة المدير',delegateName:state.currentUser.name,date:now.toLocaleString('ar-IQ'),rawDate:now.toISOString().slice(0,10),paymentForDebt:true,debtPaymentMode:mode};
       if(!Array.isArray(state.receipts))state.receipts=[];
       state.receipts.push(receipt);
       const linkedDelegate=(state.customerAccountAdjustments||[]).slice().reverse().find(a=>String(a.customerId)===String(customer.id)&&a.sourceDelegateId);
       const relatedOrder=(state.orders||[]).filter(o=>String(o.customerId)===String(customer.id)).sort((a,b)=>Number(b.id)-Number(a.id))[0];
       const notifyDelegateId=linkedDelegate?.sourceDelegateId || relatedOrder?.delegateId || null;
+      receipt.sourceDelegateId=notifyDelegateId;
       pushNotification('delegate',`تسديد دين للعميل ${customer.storeName||customer.name}`,`تم استلام ${amount.toLocaleString()} د.ع من ${customer.name}. تم تحرير سند تسديد رقم #${receipt.id}.`,notifyDelegateId);
       Promise.resolve(saveData()).then(ok=>{renderAdminDebtManagement();renderAdminReceiptsView();openReceiptModal(receipt.id);if(!ok)alert('تم تحرير السند محلياً لكن لم يتأكد الحفظ السحابي.');});
     }
@@ -7765,7 +7809,8 @@ function renderDelegateMyDebts(){
   const rows=(state.customers||[]).filter(c=>getCustomerOrders(c).some(o=>String(o.delegateId)===uid)||(state.customerAccountAdjustments||[]).some(a=>String(a.customerId)===String(c.id)&&String(a.sourceDelegateId||'')===uid)).map(customer=>({customer,data:customerLedgerData(customer)})).filter(x=>`${x.customer.name||''} ${x.customer.storeName||''} ${x.customer.phone||''}`.toLowerCase().includes(q)).sort((a,b)=>b.data.balance-a.data.balance);
   const total=rows.reduce((n,x)=>n+Math.max(0,Number(x.data.balance||0)),0), count=rows.filter(x=>x.data.balance>0).length;
   const summary=document.getElementById('delegateMyDebtsSummary'), list=document.getElementById('delegateMyDebtsList'); if(!list)return;
-  if(summary)summary.innerHTML=`<div class="card" style="padding:12px;flex:1;min-width:150px"><small>إجمالي المستحق</small><strong style="display:block;color:#b45309">${total.toLocaleString('en-US')} د.ع</strong></div><div class="card" style="padding:12px;flex:1;min-width:120px"><small>الزبائن المدينون</small><strong>${count}</strong></div><div class="card" style="padding:12px;flex:1;min-width:120px"><small>الحسابات المرتبطة</small><strong>${rows.length}</strong></div>`;
+  const collected=getDelegateCollectedAmount(uid);
+  if(summary)summary.innerHTML=`<div class="card" style="padding:12px;flex:1;min-width:150px"><small>إجمالي المستحق</small><strong style="display:block;color:#b45309">${total.toLocaleString('en-US')} د.ع</strong></div><div class="card" style="padding:12px;flex:1;min-width:120px"><small>المبالغ التي استلمتها</small><strong style="display:block;color:#047857">${collected.toLocaleString('en-US')} د.ع</strong><small>عداد الاستلام بعد آخر تصفير من المدير</small></div><div class="card" style="padding:12px;flex:1;min-width:120px"><small>الزبائن المدينون</small><strong>${count}</strong></div><div class="card" style="padding:12px;flex:1;min-width:120px"><small>الحسابات المرتبطة</small><strong>${rows.length}</strong></div>`;
   if(!rows.length){list.innerHTML='<p class="muted-note">لا توجد حسابات أو ديون مرتبطة بك حالياً.</p>';return;}
   list.innerHTML=`<div class="table-responsive"><table class="data-table"><thead><tr><th>الزبون / الماركت</th><th>فواتيرك</th><th>الرصيد المستحق</th><th>الحالة</th><th>إجراءات التسديد</th></tr></thead><tbody>${rows.map(({customer,data})=>{const n=data.orders.filter(o=>String(o.delegateId)===uid).length,b=Math.max(0,Number(data.balance||0)),id=String(customer.id).replace(/'/g,'');return `<tr><td><strong>${customerLedgerEscape(customer.storeName||customer.name)}</strong><br><small>${customerLedgerEscape(customer.name||'')} · ${customerLedgerEscape(customer.phone||'')}</small></td><td>${n}</td><td style="font-weight:bold;color:${b>0?'#b45309':'#15803d'}">${b.toLocaleString('en-US')} د.ع</td><td>${b>0?'عليه دين':'مسدد'}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn-secondary" onclick="openDelegateDebtLedger('${id}')">فتح الكشف</button>${b>0?`<button type="button" class="btn-success" onclick="delegatePayCustomerDebt('${id}','partial')">💵 دفع جزء</button><button type="button" class="btn-primary" onclick="delegatePayCustomerDebt('${id}','all')">✅ تسديد كامل</button>`:'—'}</div></td></tr>`}).join('')}</tbody></table></div>`;
 }
@@ -7779,7 +7824,7 @@ function delegatePayCustomerDebt(customerId,mode){
   const amount=mode==='all'?balance:Number(prompt(`الماركت: ${customer.storeName||customer.name}\nالرصيد المستحق: ${balance.toLocaleString()} د.ع\nأدخل مبلغ الدفعة:`,String(balance)));
   if(!Number.isFinite(amount)||amount<=0||amount>balance)return alert('مبلغ التسديد غير صحيح أو أكبر من الرصيد المستحق.');
   const now=new Date();
-  const receipt={id:Date.now(),issuerId:state.currentUser.id,issuerRole:'delegate',customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,customerPhone:customer.phone||'',amount,notes:mode==='all'?'سند تسديد كامل الدين بواسطة المندوب':'سند تسديد دفعة جزئية من الدين بواسطة المندوب',delegateName:state.currentUser.name,date:now.toLocaleString('ar-IQ'),rawDate:now.toISOString().slice(0,10),paymentForDebt:true,debtPaymentMode:mode};
+  const receipt={id:Date.now(),issuerId:state.currentUser.id,issuerRole:'delegate',sourceDelegateId:uid,customerId:customer.id,customerName:`${customer.name} (${customer.storeName||'بدون محل'})`,customerPhone:customer.phone||'',amount,notes:mode==='all'?'سند تسديد كامل الدين بواسطة المندوب':'سند تسديد دفعة جزئية من الدين بواسطة المندوب',delegateName:state.currentUser.name,date:now.toLocaleString('ar-IQ'),rawDate:now.toISOString().slice(0,10),paymentForDebt:true,debtPaymentMode:mode};
   if(!Array.isArray(state.receipts))state.receipts=[];state.receipts.push(receipt);
   pushNotification('admin',`سند تسديد دين جديد #${receipt.id}`,`استلم المندوب ${state.currentUser.name} مبلغ ${amount.toLocaleString('en-US')} د.ع من ${customer.name} / ${customer.storeName||''}. ${mode==='all'?'تسديد كامل':'دفعة جزئية'}.`);
   Promise.resolve(saveData()).then(ok=>{renderDelegateMyDebts();renderDelegateView();openReceiptModal(receipt.id);if(!ok)alert('تم تحرير سند التسديد محلياً لكن لم يتأكد الحفظ السحابي.');});
