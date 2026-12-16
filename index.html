@@ -1011,12 +1011,12 @@ html, body, #appScreen, .app-container, .main-content, .view-section { -webkit-o
 </style>
 </head>
 <body>
-  <div class="screen-zoom-tools" id="screenZoomTools" aria-label="تكبير وتصغير الشاشة">
+  <div class="screen-zoom-tools" id="screenZoomTools" aria-label="تكبير وتصغير واجهة النظام">
     <div class="zoom-drag-handle" id="screenZoomDragHandle" title="اسحب من هنا لنقل أدوات التكبير والتصغير" aria-label="اسحب لنقل شريط التكبير والتصغير">⠿</div>
-    <button type="button" onclick="changeSystemZoom(0.1)" aria-label="تكبير">＋</button>
+    <button type="button" onclick="changeSystemZoom(0.1)" aria-label="تكبير النظام" title="تكبير النظام">＋</button>
     <span id="systemZoomLabel">100%</span>
-    <button type="button" onclick="changeSystemZoom(-0.1)" aria-label="تصغير">−</button>
-    <button type="button" class="zoom-reset" onclick="resetSystemZoom()">إعادة</button>
+    <button type="button" onclick="changeSystemZoom(-0.1)" aria-label="تصغير النظام" title="تصغير النظام">−</button>
+    <button type="button" class="zoom-reset" onclick="resetSystemZoom()" title="الحجم الطبيعي للنظام">إعادة</button>
   </div>
 
   <button type="button" id="floatingBackButton" class="floating-back-button" aria-label="رجوع خطوة واحدة" title="رجوع خطوة واحدة">
@@ -7210,19 +7210,23 @@ try {
       });
     }
 
+    // تصغير/تكبير واجهة النظام نفسها: النصوص والبطاقات والقائمة والجداول معاً.
+    // لا نغيّر تكبير المتصفح أو حجم شاشة الجهاز.
     let systemZoomLevel = 1;
     function applySystemZoom() {
-      const zoomTarget = document.getElementById('appScreen');
-      if (zoomTarget) {
-        zoomTarget.style.zoom = String(systemZoomLevel);
-        zoomTarget.style.width = systemZoomLevel < 1 ? `${100 / systemZoomLevel}%` : '100%';
+      const app = document.getElementById('appScreen');
+      if (app) {
+        app.style.zoom = String(systemZoomLevel);
+        app.style.width = systemZoomLevel < 1 ? `${100 / systemZoomLevel}%` : '100%';
+        app.style.maxWidth = 'none';
+        app.dataset.systemScale = String(systemZoomLevel);
       }
       const label = document.getElementById('systemZoomLabel');
       if (label) label.textContent = `${Math.round(systemZoomLevel * 100)}%`;
       try { localStorage.setItem('salesSystemZoom', String(systemZoomLevel)); } catch (_) {}
     }
     function changeSystemZoom(delta) {
-      systemZoomLevel = Math.min(1.3, Math.max(0.25, Math.round((systemZoomLevel + delta) * 20) / 20));
+      systemZoomLevel = Math.min(1.3, Math.max(0.5, Math.round((systemZoomLevel + delta) * 20) / 20));
       applySystemZoom();
     }
     function resetSystemZoom() { systemZoomLevel = 1; applySystemZoom(); }
@@ -7881,5 +7885,107 @@ function filterReceiptCustomerOptions(){const input=document.getElementById('rec
 const __originalRenderDelegateViewForDebts = window.renderDelegateView;
 if (typeof __originalRenderDelegateViewForDebts === 'function') { window.renderDelegateView = function(){ __originalRenderDelegateViewForDebts.apply(this, arguments); renderDelegateMyDebts(); }; }
 </script>
+
+<style id="mobile-table-and-system-scale-final">
+  /* جداول مرنة لجميع أقسام النظام على الشاشات الصغيرة */
+  @media (max-width: 900px) {
+    #appScreen .table-responsive,
+    #appScreen .horizontal-scroll,
+    #appScreen .wide-table-scroll,
+    #appScreen .table-swipe-wrap,
+    #appScreen .mobile-horizontal-scroll,
+    #appScreen .staff-profile-table-scroll,
+    #appScreen .customer-ledger-table-wrap,
+    #appScreen .delegate-table-scroll,
+    #appScreen .data-table-scroll,
+    #appScreen .data-table {
+      max-width:100%!important;
+      overflow-x:auto!important;
+      overflow-y:hidden!important;
+      -webkit-overflow-scrolling:touch!important;
+      overscroll-behavior-x:contain;
+      scrollbar-width:thin;
+      touch-action:pan-x pan-y!important;
+    }
+    #appScreen .data-table { display:table!important; width:max-content!important; min-width:100%; }
+    #appScreen .data-table th, #appScreen .data-table td { white-space:nowrap; }
+    #appScreen .wide-table-scroll table,
+    #appScreen .table-responsive table,
+    #appScreen .horizontal-scroll table,
+    #appScreen .table-swipe-wrap table,
+    #appScreen .mobile-horizontal-scroll table,
+    #appScreen .staff-profile-table-scroll table,
+    #appScreen .customer-ledger-table-wrap table,
+    #appScreen .delegate-table-scroll table { width:max-content; min-width:100%; }
+  }
+  .mobile-drag-scroll-active { cursor:grabbing!important; }
+  @media(max-width:600px){
+    .screen-zoom-tools{gap:4px;padding:5px;border-radius:12px}
+    .screen-zoom-tools button{width:36px;height:36px}
+    .screen-zoom-tools .zoom-reset{font-size:11px}
+  }
+</style>
+<script id="universal-mobile-table-drag-final">
+(function(){
+  'use strict';
+  const selectors=[
+    '#appScreen .wide-table-scroll','#appScreen .table-responsive','#appScreen .horizontal-scroll',
+    '#appScreen .table-swipe-wrap','#appScreen .mobile-horizontal-scroll','#appScreen .staff-profile-table-scroll',
+    '#appScreen .customer-ledger-table-wrap','#appScreen .delegate-table-scroll','#appScreen .data-table-scroll',
+    '#appScreen .data-table'
+  ].join(',');
+  function getScroller(target){
+    if(!target || !target.closest) return null;
+    let el=target.closest(selectors);
+    if(el && el.scrollWidth>el.clientWidth+2) return el;
+    let node=target.closest('#appScreen table');
+    while(node && node!==document.body){
+      const parent=node.parentElement;
+      if(parent && parent.scrollWidth>parent.clientWidth+2) return parent;
+      node=parent;
+    }
+    return null;
+  }
+  let touch=null;
+  document.addEventListener('touchstart',function(e){
+    if(e.touches.length!==1 || e.target.closest('input,textarea,select,button,a,[contenteditable="true"],.zoom-drag-handle')){touch=null;return;}
+    const scroller=getScroller(e.target);
+    if(!scroller)return;
+    const t=e.touches[0];
+    touch={scroller,x:t.clientX,y:t.clientY,lastX:t.clientX,dragging:false};
+  },{capture:true,passive:true});
+  document.addEventListener('touchmove',function(e){
+    if(!touch || e.touches.length!==1)return;
+    const t=e.touches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;
+    if(!touch.dragging && Math.abs(dx)>7 && Math.abs(dx)>Math.abs(dy)*1.15){
+      touch.dragging=true;touch.scroller.classList.add('mobile-drag-scroll-active');
+    }
+    if(touch.dragging){
+      if(e.cancelable)e.preventDefault();
+      touch.scroller.scrollLeft-=t.clientX-touch.lastX;
+      touch.lastX=t.clientX;
+    }
+  },{capture:true,passive:false});
+  function endTouch(){if(touch)touch.scroller.classList.remove('mobile-drag-scroll-active');touch=null;}
+  document.addEventListener('touchend',endTouch,{capture:true,passive:true});
+  document.addEventListener('touchcancel',endTouch,{capture:true,passive:true});
+  // دعم السحب بالماوس أيضاً عند استخدام الحاسوب.
+  let mouse=null;
+  document.addEventListener('mousedown',function(e){
+    if(e.button!==0)return;
+    const scroller=getScroller(e.target);if(!scroller)return;
+    mouse={scroller,x:e.clientX,left:scroller.scrollLeft,dragging:false};
+  },true);
+  document.addEventListener('mousemove',function(e){
+    if(!mouse)return;const dx=e.clientX-mouse.x;
+    if(!mouse.dragging && Math.abs(dx)>5){mouse.dragging=true;mouse.scroller.classList.add('mobile-drag-scroll-active');}
+    if(mouse.dragging){mouse.scroller.scrollLeft=mouse.left-dx;e.preventDefault();}
+  },true);
+  function endMouse(){if(mouse)mouse.scroller.classList.remove('mobile-drag-scroll-active');mouse=null;}
+  document.addEventListener('mouseup',endMouse,true);
+  document.addEventListener('mouseleave',endMouse,true);
+})();
+</script>
+
 </body>
 </html>
